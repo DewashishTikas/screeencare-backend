@@ -3,6 +3,45 @@ import Offer, { PhoneSticker } from "../models/offerModel.js";
 import Product from "../models/productModel.js";
 import Cart from "../models/cartModel.js";
 import Session from "../models/sessionModel.js";
+import Inventory from "../models/inventoryModel.js";
+
+async function attachInventoryToStickers(stickers = []) {
+  if (!Array.isArray(stickers) || stickers.length === 0) return [];
+  const inventoryIds = stickers.map((s) => s.inventoryId).filter(Boolean);
+  const stickerIds = stickers.map((s) => s._id).filter(Boolean);
+
+  if (inventoryIds.length === 0 && stickerIds.length === 0) return stickers;
+
+  const inventories = await Inventory.find({
+    $or: [
+      ...(inventoryIds.length > 0 ? [{ _id: { $in: inventoryIds } }] : []),
+      ...(stickerIds.length > 0 ? [{ stickerId: { $in: stickerIds } }] : []),
+    ],
+  }).lean();
+
+  const invById = new Map(inventories.map((inv) => [String(inv._id), inv]));
+  const invByStickerId = new Map(
+    inventories.filter((inv) => inv.stickerId).map((inv) => [String(inv.stickerId), inv])
+  );
+
+  return stickers.map((st) => {
+    const inv =
+      (st.inventoryId && invById.get(String(st.inventoryId))) ||
+      invByStickerId.get(String(st._id)) ||
+      null;
+    if (!inv) return st;
+    return {
+      ...st,
+      inventoryId: st.inventoryId || inv._id,
+      stock: {
+        inventoryId: inv._id,
+        quantity: inv.quantity,
+        availableQuantity: inv.availableQuantity,
+        inStock: inv.availableQuantity > 0,
+      },
+    };
+  });
+}
 
 async function getOptionalUserId(req) {
   try {
@@ -258,6 +297,8 @@ export async function getOfferStickers(req, res) {
       stickers = await PhoneSticker.find({}).sort({ createdAt: -1 }).lean();
     }
 
+    stickers = await attachInventoryToStickers(stickers);
+
     const maxRedemptions = Number(offer.maxRedemptions || 10);
     const redeemedCount = Number(offer.redeemedCount || 0);
 
@@ -340,9 +381,12 @@ export async function getOfferStickerById(req, res) {
       });
     }
 
+    const [enrichedSticker] = await attachInventoryToStickers([sticker]);
     const maxRedemptions = Number(offer.maxRedemptions || 10);
     const redeemedCount = Number(offer.redeemedCount || 0);
-    const similarStickers = stickers.filter((s) => String(s._id) !== String(sticker._id));
+    const similarStickers = await attachInventoryToStickers(
+      stickers.filter((s) => String(s._id) !== String(sticker._id))
+    );
 
     return res.status(200).json({
       success: true,
@@ -355,7 +399,7 @@ export async function getOfferStickerById(req, res) {
         redeemedCount,
         remainingSlots: Math.max(0, maxRedemptions - redeemedCount),
       },
-      data: sticker,
+      data: enrichedSticker,
       similarStickers,
     });
   } catch (error) {
@@ -466,6 +510,19 @@ export async function claimOfferSticker(req, res) {
       });
     }
 
+    const stickerInv = await Inventory.findOne({
+      $or: [
+        ...(selected.inventoryId ? [{ _id: selected.inventoryId }] : []),
+        ...(selected._id ? [{ stickerId: selected._id }] : []),
+      ],
+    }).lean();
+    if (stickerInv && stickerInv.availableQuantity <= 0) {
+      return res.status(400).json({
+        success: false,
+        error: `"${selected.name}" is currently out of stock.`,
+      });
+    }
+
     if (
       cart.freeSticker?.stickerId &&
       String(cart.freeSticker.stickerId) === String(selected._id)
@@ -548,6 +605,17 @@ export async function redeemTopTenOfferForOrder(order, userId) {
         },
         { $set: { isActive: false, status: "completed" } }
       );
+    }
+
+    if (order.freeSticker?.stickerId) {
+      await Inventory.findOneAndUpdate(
+        {
+          stickerId: order.freeSticker.stickerId,
+          availableQuantity: { $gte: 1 },
+          quantity: { $gte: 1 },
+        },
+        { $inc: { quantity: -1, availableQuantity: -1 } }
+      ).catch(() => {});
     }
 
     return updatedOffer;
@@ -722,6 +790,8 @@ export async function createAdminPhoneSticker(req, res) {
       measurements = {},
       originalPrice = 0,
       features = [],
+      initialQuantity = 15,
+      lowStockThreshold = 5,
     } = req.body;
 
     if (!name || !String(name).trim()) {
@@ -742,10 +812,23 @@ export async function createAdminPhoneSticker(req, res) {
       features: Array.isArray(features) ? features : [],
     });
 
+    const qty = Math.max(0, parseInt(initialQuantity, 10) || 0);
+    const inventory = await Inventory.create({
+      stickerId: sticker._id,
+      quantity: qty,
+      reservedQuantity: 0,
+      availableQuantity: qty,
+      lowStockThreshold: Math.max(0, parseInt(lowStockThreshold, 10) || 5),
+    });
+
+    sticker.inventoryId = inventory._id;
+    await sticker.save();
+
     return res.status(201).json({
       success: true,
-      message: "Phone sticker created",
+      message: "Phone sticker created with inventory",
       data: sticker,
+      stock: inventory,
     });
   } catch (error) {
     console.error("Error in createAdminPhoneSticker:", error);

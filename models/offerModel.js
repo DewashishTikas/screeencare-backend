@@ -61,11 +61,6 @@ const phoneStickerSchema = new Schema(
       type: Boolean,
       default: true,
     },
-    quantity: {
-      type: Number,
-      default: 1,
-      min: [1, "Quantity must be at least 1"],
-    },
     inventoryId: {
       type: Schema.Types.ObjectId,
       ref: "Inventory",
