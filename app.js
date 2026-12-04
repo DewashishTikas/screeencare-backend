@@ -15,6 +15,7 @@ import webhookRoutes from "./routes/webhookRoutes.js"
 import businessRoutes from "./routes/businessRoutes.js"
 import decorateKitRoutes from "./routes/decorateKitRoutes.js"
 import offerRoutes from "./routes/offerRoutes.js"
+import technicianApplicationRoutes from "./routes/technicianApplicationRoutes.js"
 await connectDB()
 const app = express()
 app.set('trust proxy', true);
@@ -68,6 +69,7 @@ app.use("/webhooks", webhookRoutes)
 app.use("/business", businessRoutes)
 app.use("/decorate-kits", decorateKitRoutes)
 app.use("/offers", offerRoutes)
+app.use("/technician-applications", technicianApplicationRoutes)
 
 app.listen(process.env.PORT, () => {
   console.log(`Listening at port ${process.env.PORT}`);

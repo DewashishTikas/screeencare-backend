@@ -240,3 +240,44 @@ export async function sendCustomerRatingWhatsApp({ customerPhone, customerName, 
     templateName: process.env.META_WA_TEMPLATE_ORDER_RATING,
   });
 }
+
+/**
+ * 4. Notify technician applicant via WhatsApp when Admin accepts or rejects their application
+ */
+export async function sendTechnicianApplicationStatusWhatsApp({
+  phone,
+  fullName,
+  status,
+  skills = [],
+  adminNote = "",
+}) {
+  if (!phone) return { success: false, error: "Phone number missing" };
+
+  const skillsText =
+    Array.isArray(skills) && skills.length > 0
+      ? skills
+          .map((s) => (s === "tempered_glass" ? "Tempered Glass" : s === "flip_cover" ? "Flip Cover" : s))
+          .join(" & ")
+      : "Tempered Glass & Flip Cover";
+
+  const isAccepted = status === "accepted";
+  const noteLine = adminNote ? `\n*Note:* ${adminNote}` : "";
+
+  const message = isAccepted
+    ? `🎉 *Application Accepted - Apexguard*\n\n` +
+      `Hello *${fullName || "Technician"}*,\n` +
+      `Your technician application for *${skillsText}* has been *ACCEPTED*!\n` +
+      `You can now sign in to the Apexguard Technician Portal with your registered email.${noteLine}`
+    : `ℹ️ *Application Update - Apexguard*\n\n` +
+      `Hello *${fullName || "Applicant"}*,\n` +
+      `Thank you for applying as an Apexguard Technician (*${skillsText}*).\n` +
+      `Unfortunately, your application was *NOT ACCEPTED* at this time.${noteLine}`;
+
+  return await sendWhatsAppMessage({
+    to: phone,
+    message,
+    templateName: isAccepted
+      ? process.env.META_WA_TEMPLATE_TECH_ACCEPTED
+      : process.env.META_WA_TEMPLATE_TECH_REJECTED,
+  });
+}

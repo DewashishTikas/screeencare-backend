@@ -25,6 +25,10 @@ import {
   createAdminPhoneSticker,
   updateOfferStickers,
 } from "../controllers/offerController.js";
+import {
+  getAdminTechnicianApplications,
+  reviewTechnicianApplication,
+} from "../controllers/technicianApplicationController.js";
 import { validateUser } from "../middleware/validateUser.js";
 import { authorizeRoles } from "../middleware/authorizeRoles.js";
 
@@ -42,6 +46,8 @@ router.get("/users/:userId", getUserDetails);
 router.patch("/users/:userId/role", updateUserRole);
 router.get("/technicians", getAllTechnicians);
 router.post("/technicians", createTechnician);
+router.get("/technician-applications", getAdminTechnicianApplications);
+router.patch("/technician-applications/:applicationId/review", reviewTechnicianApplication);
 
 // Catalog endpoints
 router.get("/catalog/summary", getCatalogSummary);
