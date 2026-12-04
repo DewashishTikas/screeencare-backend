@@ -16,6 +16,7 @@ import {
   reserveOrDeductStockAtomically,
   finalizeReservedStock,
   releaseReservedStock,
+  releaseStalePendingReservations,
 } from "../utils/stockService.js";
 import { redeemTopTenOfferForOrder } from "./offerController.js";
 
@@ -147,6 +148,9 @@ export async function createPaymentOrder(req, res) {
         quantity: i.quantity,
       }));
     }
+
+    // Release any abandoned pending Razorpay reservations before checking stock
+    await releaseStalePendingReservations({ userId });
 
     // 4. Verify products & check Inventory availability
     const productIds = orderItemsRaw.map((i) => i.productId);

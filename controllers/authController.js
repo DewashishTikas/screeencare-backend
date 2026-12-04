@@ -127,7 +127,11 @@ export const loginController = async (req, res) => {
 }
 export const logoutController = async (req, res) => {
     const { sid } = req.signedCookies
-    res.clearCookie("sid")
+    res.clearCookie("sid", {
+        httpOnly: true,
+        sameSite: "none",
+        secure: true,
+    })
     if (sid) {
         await Session.deleteOne({ _id: Buffer.from(sid, "base64url").toString() })
     }
@@ -136,7 +140,11 @@ export const logoutController = async (req, res) => {
 export const logoutAllController = async (req, res) => {
     const { user } = req
     await Session.deleteMany({ userId: user.id })
-    res.clearCookie('sid')
+    res.clearCookie('sid', {
+        httpOnly: true,
+        sameSite: "none",
+        secure: true,
+    })
     res.status(204).end()
 }
 export const googleImplicitLoginController = async (req, res) => {

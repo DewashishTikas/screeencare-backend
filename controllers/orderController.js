@@ -6,7 +6,10 @@ import BusinessProfile from "../models/businessProfileModel.js";
 import OrderRating from "../models/orderRatingModel.js";
 import Product from "../models/productModel.js";
 import Cart from "../models/cartModel.js";
-import { reserveOrDeductStockAtomically } from "../utils/stockService.js";
+import {
+  reserveOrDeductStockAtomically,
+  releaseStalePendingReservations,
+} from "../utils/stockService.js";
 import { redeemTopTenOfferForOrder } from "./offerController.js";
 
 /**
@@ -85,8 +88,9 @@ export async function createOrder(req, res) {
     const calculatedTotal =
       grandTotal || subtotal || orderItems.reduce((acc, curr) => acc + curr.totalPrice, 0);
 
-    // Atomically deduct Stock & Inventory for COD orders (rolls back if any item lacks stock)
+    // Release any abandoned pending Razorpay reservations before deducting stock
     if (Array.isArray(items) && items.length > 0) {
+      await releaseStalePendingReservations({ userId });
       await reserveOrDeductStockAtomically(orderItems, { mode: "deduct" });
     }
 
