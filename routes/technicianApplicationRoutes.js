@@ -1,9 +1,10 @@
 import { Router } from "express";
 import { submitTechnicianApplication } from "../controllers/technicianApplicationController.js";
+import { validateUser } from "../middleware/validateUser.js";
 
 const router = Router();
 
-// Public route for submitting a technician application
-router.post("/", submitTechnicianApplication);
+// Protected route: user must be logged in before applying as a technician
+router.post("/", validateUser, submitTechnicianApplication);
 
 export default router;
