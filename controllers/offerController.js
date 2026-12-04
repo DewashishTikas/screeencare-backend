@@ -106,27 +106,58 @@ export async function orderHasQualifyingProduct(orderItems = []) {
   );
 }
 
-async function findCurrentlyActiveOffer() {
+// Short-TTL in-memory cache for /offers/active to avoid repeated DB round-trips
+const ACTIVE_OFFER_CACHE_TTL_MS = 5000;
+let activeOfferCache = { expiresAt: 0, value: undefined };
+
+export function invalidateActiveOfferCache() {
+  activeOfferCache = { expiresAt: 0, value: undefined };
+}
+
+async function findCurrentlyActiveOffer({ populateStickers = true } = {}) {
   const now = new Date();
-
-  await Offer.updateMany(
-    {
-      isActive: true,
-      $expr: { $gte: ["$redeemedCount", "$maxRedemptions"] },
-    },
-    { $set: { isActive: false, status: "completed" } }
-  );
-
-  return Offer.findOne({
+  let query = Offer.findOne({
     isActive: true,
     status: { $nin: ["paused", "cancelled", "completed"] },
     validFrom: { $lte: now },
     $or: [{ validUntil: null }, { validUntil: { $gte: now } }],
-    $expr: { $lt: ["$redeemedCount", "$maxRedemptions"] },
   })
-    .populate("stickerIds")
-    .sort({ createdAt: -1 })
-    .lean();
+    .sort({ createdAt: -1 });
+
+  if (populateStickers) {
+    query = query.populate("stickerIds");
+  } else {
+    query = query.select(
+      "title subtitle description badge offerType triggerProductTypes maxRedemptions redeemedCount redeemedByUsers"
+    );
+  }
+
+  const offer = await query.lean();
+  if (!offer) return null;
+
+  if (Number(offer.redeemedCount || 0) >= Number(offer.maxRedemptions || 10)) {
+    Offer.updateOne(
+      { _id: offer._id, isActive: true },
+      { $set: { isActive: false, status: "completed" } }
+    ).catch(() => {});
+    invalidateActiveOfferCache();
+    return null;
+  }
+
+  return offer;
+}
+
+async function getCachedActiveOfferSummary() {
+  const nowMs = Date.now();
+  if (activeOfferCache.expiresAt > nowMs && activeOfferCache.value !== undefined) {
+    return activeOfferCache.value;
+  }
+  const offer = await findCurrentlyActiveOffer({ populateStickers: false });
+  activeOfferCache = {
+    expiresAt: nowMs + ACTIVE_OFFER_CACHE_TTL_MS,
+    value: offer,
+  };
+  return offer;
 }
 
 /**
@@ -188,9 +219,10 @@ export async function checkTopTenOfferEligibility(product) {
  */
 export async function getActiveOffer(req, res) {
   try {
+    const hasSid = Boolean(req.signedCookies?.sid);
     const [offer, userId] = await Promise.all([
-      findCurrentlyActiveOffer(),
-      getOptionalUserId(req),
+      getCachedActiveOfferSummary(),
+      hasSid ? getOptionalUserId(req) : Promise.resolve(null),
     ]);
 
     if (!offer) {
@@ -222,13 +254,6 @@ export async function getActiveOffer(req, res) {
       });
     }
 
-    const stickers =
-      Array.isArray(offer.stickers) && offer.stickers.length > 0
-        ? offer.stickers
-        : Array.isArray(offer.stickerIds)
-          ? offer.stickerIds
-          : [];
-
     return res.status(200).json({
       success: true,
       isOfferOn: true,
@@ -243,7 +268,6 @@ export async function getActiveOffer(req, res) {
         maxRedemptions,
         redeemedCount,
         remainingSlots,
-        stickers,
       },
     });
   } catch (error) {
@@ -597,6 +621,10 @@ export async function redeemTopTenOfferForOrder(order, userId) {
       { new: true, sort: { createdAt: -1 } }
     );
 
+    if (updatedOffer) {
+      invalidateActiveOfferCache();
+    }
+
     if (updatedOffer && updatedOffer.redeemedCount >= updatedOffer.maxRedemptions) {
       await Offer.updateOne(
         {
@@ -697,6 +725,8 @@ export async function createAdminOffer(req, res) {
       status: startImmediately ? "active" : "paused",
     });
 
+    invalidateActiveOfferCache();
+
     return res.status(201).json({
       success: true,
       message: "Offer created successfully",
@@ -760,6 +790,7 @@ export async function controlAdminOffer(req, res) {
     }
 
     await offer.save();
+    invalidateActiveOfferCache();
     await offer.populate("redeemedByUsers", "name email phone");
 
     return res.status(200).json({

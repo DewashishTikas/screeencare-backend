@@ -32,16 +32,6 @@ export async function createOrder(req, res) {
       gstin = null,
     } = req.body;
 
-    if (customerType !== "business") {
-      const hasBizAccount = await BusinessProfile.exists({ userId });
-      if (hasBizAccount) {
-        return res.status(403).json({
-          success: false,
-          error: "You have a registered Business Account and cannot place Individual orders. Please prepare your Business plan first.",
-        });
-      }
-    }
-
     if (customerType === "business" && shippingAddressId && mongoose.isValidObjectId(shippingAddressId)) {
       await BusinessProfile.findOneAndUpdate(
         { userId },

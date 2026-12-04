@@ -6,6 +6,9 @@ import Order from "../models/orderModel.js";
 import { PhoneSticker } from "../models/offerModel.js";
 import { checkTopTenOfferEligibility, orderHasQualifyingProduct } from "./offerController.js";
 
+// Ensure legacy single-field userId_1 unique index does not block separate consumer/business carts
+Cart.collection.dropIndex("userId_1").catch(() => {});
+
 function resolveCartCustomerType(req) {
   const raw =
     req.query?.customerType ||

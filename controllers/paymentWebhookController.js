@@ -7,6 +7,7 @@ import OrderStatusHistory from "../models/orderStatusHistoryModel.js";
 import Notification from "../models/notificationModel.js";
 import PaymentWebhook from "../models/paymentWebhookModel.js";
 import { finalizeReservedStock, releaseReservedStock } from "../utils/stockService.js";
+import { redeemTopTenOfferForOrder } from "./offerController.js";
 
 /**
  * Helper to store a Razorpay webhook event in the database (idempotent per paymentId + event).
@@ -155,11 +156,19 @@ export async function handleRazorpayWebhook(req, res) {
         }
 
         await finalizeReservedStock(order.items);
+        await redeemTopTenOfferForOrder(order, order.userId);
 
         const purchasedProductIds = order.items.map((item) => item.productId);
+        const clearCartFilter =
+          order.customerType === "business"
+            ? { userId: order.userId, customerType: "business" }
+            : { userId: order.userId, customerType: { $ne: "business" } };
         await Cart.findOneAndUpdate(
-          { userId: order.userId },
-          { $pull: { items: { productId: { $in: purchasedProductIds } } } }
+          clearCartFilter,
+          {
+            $pull: { items: { productId: { $in: purchasedProductIds } } },
+            ...(order.freeSticker?.stickerId ? { $set: { freeSticker: null } } : {}),
+          }
         );
 
         await OrderStatusHistory.create({

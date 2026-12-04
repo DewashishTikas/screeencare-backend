@@ -106,15 +106,6 @@ export async function createPaymentOrder(req, res) {
 
     // Business details handling
     const isBusiness = customerType === "business" || resolvedBilling.addressType === "business";
-    if (!isBusiness) {
-      const hasBizAccount = await BusinessProfile.exists({ userId });
-      if (hasBizAccount) {
-        return res.status(403).json({
-          success: false,
-          error: "You have a registered Business Account and cannot place Individual orders. Please prepare your Business plan first.",
-        });
-      }
-    }
     const finalBusinessName = businessName || resolvedBilling.businessName || resolvedShipping.businessName || null;
     const finalGstin = gstin || resolvedBilling.gstin || resolvedShipping.gstin || null;
     const finalPan = pan || resolvedBilling.pan || resolvedShipping.pan || null;
