@@ -8,6 +8,7 @@ import Inventory from "../models/inventoryModel.js";
 import {
   sendTechnicianAssignmentWhatsApp,
   sendCustomerOrderStatusWhatsApp,
+  sendCustomerRatingWhatsApp,
 } from "../utils/whatsappService.js";
 
 /**
@@ -42,17 +43,17 @@ export async function assignDeliveryPartner(req, res) {
       });
     }
 
-    if (order.orderStatus === "cancelled" || order.orderStatus === "delivered") {
+    if (order.orderStatus === "delivered") {
       return res.status(400).json({
         success: false,
         error: `Cannot assign order with current status: ${order.orderStatus}`,
       });
     }
 
-    // 1. Update Order
+    // 1. Update Order (also allows reassigning cancelled orders)
     order.assignedDeliveryPartnerId = partner._id;
     order.deliveryStatus = "assigned";
-    if (order.orderStatus === "placed" || order.orderStatus === "confirmed") {
+    if (order.orderStatus === "placed" || order.orderStatus === "confirmed" || order.orderStatus === "cancelled") {
       order.orderStatus = "processing";
     }
     await order.save();
@@ -64,6 +65,8 @@ export async function assignDeliveryPartner(req, res) {
         orderId: order._id,
         deliveryPartnerId: partner._id,
         deliveryStatus: "assigned",
+        failedReason: null,
+        failedTime: null,
         deliveryNotes: notes || `Assigned to ${partner.name}`,
       },
       { upsert: true, new: true }
@@ -146,6 +149,11 @@ export async function getMyAssignedOrders(req, res) {
     const [orders, total] = await Promise.all([
       Order.find(query)
         .populate("userId", "name email")
+        .populate({
+          path: "items.productId",
+          select: "name sku categoryId",
+          populate: { path: "categoryId", select: "name" },
+        })
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(parseInt(limit, 10))
@@ -419,12 +427,18 @@ export async function completeOrder(req, res) {
       metadata: { orderId: order._id, deliveredTime: now },
     });
 
-    // Send Meta WhatsApp to customer
+    // Send Meta WhatsApp to customer (delivery confirmation + rating link)
     await sendCustomerOrderStatusWhatsApp({
       customerPhone: order.shippingAddress.phone,
       customerName: order.shippingAddress.name,
       order,
       eventType: "delivered",
+    });
+
+    await sendCustomerRatingWhatsApp({
+      customerPhone: order.shippingAddress.phone,
+      customerName: order.shippingAddress.name,
+      order,
     });
 
     return res.status(200).json({
@@ -574,6 +588,171 @@ export async function cancelWithReason(req, res) {
     });
   } catch (error) {
     console.error("Error in cancelWithReason:", error);
+    return res.status(500).json({ success: false, error: "Internal server error" });
+  }
+}
+
+/**
+ * GET /delivery/earnings
+ * Returns earnings summary and per-job payout history for the logged-in technician
+ */
+export async function getTechnicianEarnings(req, res) {
+  try {
+    const partnerId = req.user._id;
+    const completedOrders = await Order.find({
+      assignedDeliveryPartnerId: partnerId,
+      $or: [{ deliveryStatus: "delivered" }, { orderStatus: "delivered" }],
+    })
+      .populate("userId", "name email")
+      .sort({ updatedAt: -1 })
+      .lean();
+
+    const orderIds = completedOrders.map((o) => o._id);
+    const deliveries = await Delivery.find({ orderId: { $in: orderIds } }).lean();
+    const deliveryMap = new Map(deliveries.map((d) => [d.orderId.toString(), d]));
+
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const startOfWeek = new Date(startOfToday);
+    startOfWeek.setDate(startOfToday.getDate() - startOfToday.getDay());
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+
+    let totalEarnings = 0;
+    let todayEarnings = 0;
+    let weekEarnings = 0;
+    let monthEarnings = 0;
+    let todayJobs = 0;
+    let weekJobs = 0;
+    let monthJobs = 0;
+    let codCollected = 0;
+    let onlinePaidCount = 0;
+    let codCount = 0;
+
+    const payouts = completedOrders.map((order) => {
+      const del = deliveryMap.get(order._id.toString());
+      const completedAt = del?.deliveryTime || order.updatedAt || order.createdAt;
+      const completedDate = new Date(completedAt);
+      const orderAmount = Number(order.grandTotal) || 0;
+      const earning = Math.max(99, Math.round(orderAmount * 0.15));
+
+      totalEarnings += earning;
+      if (completedDate >= startOfToday) {
+        todayEarnings += earning;
+        todayJobs += 1;
+      }
+      if (completedDate >= startOfWeek) {
+        weekEarnings += earning;
+        weekJobs += 1;
+      }
+      if (completedDate >= startOfMonth) {
+        monthEarnings += earning;
+        monthJobs += 1;
+      }
+
+      if (order.paymentStatus === "paid") {
+        onlinePaidCount += 1;
+      } else {
+        codCount += 1;
+        codCollected += orderAmount;
+      }
+
+      return {
+        orderId: order._id,
+        orderNumber: order.orderNumber,
+        customerName: order.shippingAddress?.name || order.userId?.name || "Customer",
+        city: order.shippingAddress?.city || "",
+        itemsCount: (order.items || []).reduce((sum, it) => sum + (it.quantity || 1), 0),
+        firstItemName: order.items?.[0]?.productNameSnapshot || "Screen Protector Installation",
+        orderAmount,
+        earning,
+        paymentStatus: order.paymentStatus,
+        completedAt,
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        summary: {
+          totalEarnings,
+          totalCompletedJobs: completedOrders.length,
+          todayEarnings,
+          todayJobs,
+          weekEarnings,
+          weekJobs,
+          monthEarnings,
+          monthJobs,
+          codCollected,
+          onlinePaidCount,
+          codCount,
+        },
+        payouts,
+      },
+    });
+  } catch (error) {
+    console.error("Error in getTechnicianEarnings:", error);
+    return res.status(500).json({ success: false, error: "Internal server error" });
+  }
+}
+
+/**
+ * GET /delivery/profile
+ * Returns the logged-in technician's profile (name, email, phone, role)
+ */
+export async function getTechnicianProfile(req, res) {
+  try {
+    const user = await User.findById(req.user._id)
+      .select("_id name email phone role picture")
+      .lean();
+    if (!user) {
+      return res.status(404).json({ success: false, error: "Technician not found" });
+    }
+    return res.status(200).json({ success: true, data: user });
+  } catch (error) {
+    console.error("Error in getTechnicianProfile:", error);
+    return res.status(500).json({ success: false, error: "Internal server error" });
+  }
+}
+
+/**
+ * PATCH /delivery/profile
+ * Allows technician to update their name and contact phone number
+ */
+export async function updateTechnicianProfile(req, res) {
+  try {
+    const { name, phone } = req.body || {};
+    const updates = {};
+
+    if (typeof name === "string" && name.trim()) {
+      updates.name = name.trim();
+    }
+
+    if (phone !== undefined) {
+      const cleaned = String(phone).trim();
+      if (cleaned && cleaned.replace(/\D/g, "").length < 10) {
+        return res.status(400).json({
+          success: false,
+          error: "Please enter a valid 10-digit contact number",
+        });
+      }
+      updates.phone = cleaned || null;
+    }
+
+    const updated = await User.findByIdAndUpdate(
+      req.user._id,
+      { $set: updates },
+      { new: true }
+    )
+      .select("_id name email phone role picture")
+      .lean();
+
+    return res.status(200).json({
+      success: true,
+      message: "Technician profile updated",
+      data: updated,
+    });
+  } catch (error) {
+    console.error("Error in updateTechnicianProfile:", error);
     return res.status(500).json({ success: false, error: "Internal server error" });
   }
 }

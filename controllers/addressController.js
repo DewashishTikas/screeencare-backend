@@ -1,4 +1,5 @@
 import Address from "../models/addressModel.js";
+import BusinessProfile from "../models/businessProfileModel.js";
 
 /**
  * POST /addresses
@@ -62,6 +63,14 @@ export async function createAddress(req, res) {
     });
 
     await newAddress.save();
+
+    if (addressType === "business") {
+      await BusinessProfile.findOneAndUpdate(
+        { userId },
+        { $set: { addressId: newAddress._id } },
+        { sort: { updatedAt: -1 } }
+      );
+    }
 
     return res.status(201).json({
       success: true,

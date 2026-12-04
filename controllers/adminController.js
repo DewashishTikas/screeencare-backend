@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import bcrypt from "bcrypt";
 import User from "../models/userModel.js";
 import Order from "../models/orderModel.js";
 import Delivery from "../models/deliveryModel.js";
@@ -8,6 +9,148 @@ import PhoneBrand from "../models/phoneBrandModel.js";
 import PhoneModel from "../models/phoneModelModel.js";
 import Category from "../models/categoryModel.js";
 import Address from "../models/addressModel.js";
+
+/**
+ * -------------------------------------------------------------
+ * ADMIN OVERVIEW DASHBOARD
+ * -------------------------------------------------------------
+ */
+
+/**
+ * GET /admin/overview
+ * Real-time KPI metrics, 7-day booking trends, revenue breakdown, and recent orders
+ */
+export async function getAdminOverview(req, res) {
+  try {
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const startOfYesterday = new Date(startOfToday);
+    startOfYesterday.setDate(startOfYesterday.getDate() - 1);
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const sevenDaysAgo = new Date(startOfToday);
+    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
+
+    const [
+      todayBookings,
+      yesterdayBookings,
+      totalOrders,
+      unassignedCount,
+      mtdOrders,
+      activeTechnicians,
+      inventories,
+      last7DaysOrders,
+      recentOrders,
+    ] = await Promise.all([
+      Order.countDocuments({ createdAt: { $gte: startOfToday } }),
+      Order.countDocuments({ createdAt: { $gte: startOfYesterday, $lt: startOfToday } }),
+      Order.countDocuments(),
+      Order.countDocuments({
+        deliveryStatus: "pending",
+        orderStatus: { $nin: ["cancelled", "delivered"] },
+      }),
+      Order.find({
+        createdAt: { $gte: startOfMonth },
+        orderStatus: { $ne: "cancelled" },
+      })
+        .select("grandTotal items")
+        .lean(),
+      User.countDocuments({ role: "technician" }),
+      Inventory.find().select("quantity availableQuantity lowStockThreshold").lean(),
+      Order.find({ createdAt: { $gte: sevenDaysAgo } })
+        .select("createdAt")
+        .lean(),
+      Order.find()
+        .populate("userId", "name email phone")
+        .populate("assignedDeliveryPartnerId", "name email role")
+        .sort({ createdAt: -1 })
+        .limit(6)
+        .lean(),
+    ]);
+
+    const revenueMTD = mtdOrders.reduce((sum, o) => sum + (o.grandTotal || 0), 0);
+    const lowStockCount = inventories.filter(
+      (i) => (i.availableQuantity ?? i.quantity ?? 0) < (i.lowStockThreshold || 10)
+    ).length;
+
+    // 7-day booking trends
+    const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const trendMap = new Map();
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(startOfToday);
+      d.setDate(d.getDate() - i);
+      const key = d.toISOString().slice(0, 10);
+      trendMap.set(key, { day: dayNames[d.getDay()], date: key, value: 0 });
+    }
+    last7DaysOrders.forEach((o) => {
+      const key = new Date(o.createdAt).toISOString().slice(0, 10);
+      if (trendMap.has(key)) {
+        trendMap.get(key).value += 1;
+      }
+    });
+    const bookingTrends = Array.from(trendMap.values());
+
+    // Revenue by product type (Tempered Glass vs Flip Cover vs Other)
+    let temperedRev = 0;
+    let flipRev = 0;
+    let otherRev = 0;
+    mtdOrders.forEach((o) => {
+      (o.items || []).forEach((it) => {
+        const name = (it.productNameSnapshot || "").toLowerCase();
+        const amt = it.totalPrice || (it.unitPrice || 0) * (it.quantity || 1);
+        if (name.includes("flip") || name.includes("cover")) {
+          flipRev += amt;
+        } else if (name.includes("glass") || name.includes("tempered") || name.includes("protector")) {
+          temperedRev += amt;
+        } else {
+          otherRev += amt;
+        }
+      });
+    });
+
+    const totalCatRev = temperedRev + flipRev + otherRev || 1;
+    const revenueByProduct = [
+      {
+        name: "Tempered Glass",
+        amount: temperedRev,
+        percent: Math.round((temperedRev / totalCatRev) * 100),
+        color: "bg-[#4361EE]",
+      },
+      {
+        name: "Flip Covers",
+        amount: flipRev,
+        percent: Math.round((flipRev / totalCatRev) * 100),
+        color: "bg-indigo-400",
+      },
+      {
+        name: "Other Accessories",
+        amount: otherRev,
+        percent: Math.round((otherRev / totalCatRev) * 100),
+        color: "bg-blue-300",
+      },
+    ];
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        kpis: {
+          todayBookings,
+          yesterdayBookings,
+          totalOrders,
+          revenueMTD,
+          activeTechnicians,
+          lowStockCount,
+          unassignedCount,
+        },
+        bookingTrends,
+        revenueByProduct,
+        recentOrders,
+      },
+    });
+  } catch (error) {
+    console.error("Error in getAdminOverview:", error);
+    return res.status(500).json({ success: false, error: "Internal server error" });
+  }
+}
 
 /**
  * -------------------------------------------------------------
@@ -101,7 +244,7 @@ export async function getUserDetails(req, res) {
  */
 export async function getAllTechnicians(req, res) {
   try {
-    const technicians = await User.find({ role: { $in: ["technician", "admin"] } })
+    const technicians = await User.find({ role: "technician" })
       .select("-password")
       .lean();
 
@@ -147,6 +290,93 @@ export async function getAllTechnicians(req, res) {
 }
 
 /**
+ * POST /admin/technicians
+ * Create a new technician account or promote an existing user by email
+ */
+export async function createTechnician(req, res) {
+  try {
+    const { name, email, phone, password } = req.body;
+    if (!email || !name) {
+      return res.status(400).json({ success: false, error: "Name and email are required" });
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    let user = await User.findOne({ email: normalizedEmail });
+
+    if (user) {
+      user.role = "technician";
+      if (phone) user.phone = phone.trim();
+      if (name) user.name = name.trim();
+      await user.save();
+    } else {
+      if (!password || password.length < 6) {
+        return res.status(400).json({
+          success: false,
+          error: "Password (min 6 characters) is required for new technician accounts",
+        });
+      }
+      const hashedPassword = await bcrypt.hash(password, 10);
+      user = await User.create({
+        name: name.trim(),
+        email: normalizedEmail,
+        phone: phone ? phone.trim() : null,
+        password: hashedPassword,
+        role: "technician",
+        provider: "default",
+      });
+    }
+
+    const safeUser = user.toObject();
+    delete safeUser.password;
+
+    return res.status(201).json({
+      success: true,
+      message: "Technician added successfully",
+      data: {
+        ...safeUser,
+        stats: { activeTasks: 0, completedTasks: 0, totalAssigned: 0 },
+      },
+    });
+  } catch (error) {
+    console.error("Error in createTechnician:", error);
+    return res.status(500).json({ success: false, error: error.message || "Internal server error" });
+  }
+}
+
+/**
+ * PATCH /admin/users/:userId/role
+ * Update user role (user, technician, admin)
+ */
+export async function updateUserRole(req, res) {
+  try {
+    const { userId } = req.params;
+    const { role } = req.body;
+    if (!["user", "technician", "admin"].includes(role)) {
+      return res.status(400).json({ success: false, error: "Invalid role specified" });
+    }
+
+    const user = await User.findByIdAndUpdate(
+      userId,
+      { role },
+      { new: true }
+    ).select("-password");
+
+    if (!user) {
+      return res.status(404).json({ success: false, error: "User not found" });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `User role updated to ${role}`,
+      data: user,
+    });
+  } catch (error) {
+    console.error("Error in updateUserRole:", error);
+    return res.status(500).json({ success: false, error: "Internal server error" });
+  }
+}
+
+/**
  * -------------------------------------------------------------
  * CATALOG MANAGEMENT
  * -------------------------------------------------------------
@@ -185,6 +415,71 @@ export async function getCatalogSummary(req, res) {
 }
 
 /**
+ * GET /admin/catalog/categories
+ * List all categories
+ */
+export async function getCategories(req, res) {
+  try {
+    const categories = await Category.find().sort({ name: 1 }).lean();
+    return res.status(200).json({ success: true, data: categories });
+  } catch (error) {
+    console.error("Error in getCategories:", error);
+    return res.status(500).json({ success: false, error: "Internal server error" });
+  }
+}
+
+/**
+ * GET /admin/catalog/models
+ * List all phone models (with image and brandId) for admin catalog
+ */
+export async function getAdminModels(req, res) {
+  try {
+    const models = await PhoneModel.find()
+      .populate("brandId", "name logo")
+      .sort({ name: 1 })
+      .lean();
+    return res.status(200).json({ success: true, count: models.length, data: models });
+  } catch (error) {
+    console.error("Error in getAdminModels:", error);
+    return res.status(500).json({ success: false, error: "Internal server error" });
+  }
+}
+
+/**
+ * POST /admin/catalog/models
+ * Add a new phone model under a brand
+ */
+export async function createPhoneModel(req, res) {
+  try {
+    const { brandId, name, image = null, status = "active" } = req.body;
+    if (!brandId || !name) {
+      return res.status(400).json({ success: false, error: "brandId and model name are required" });
+    }
+
+    const existing = await PhoneModel.findOne({ brandId, name: name.trim() });
+    if (existing) {
+      return res.status(400).json({ success: false, error: "This phone model already exists for the selected brand" });
+    }
+
+    const modelDoc = await PhoneModel.create({
+      brandId,
+      name: name.trim(),
+      image,
+      status,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Phone model added successfully",
+      data: modelDoc,
+    });
+  } catch (error) {
+    console.error("Error in createPhoneModel:", error);
+    return res.status(500).json({ success: false, error: error.message || "Internal server error" });
+  }
+}
+
+/**
  * GET /admin/catalog/products
  * Full product catalog list with brand, phone model, and category populated
  */
@@ -205,8 +500,8 @@ export async function getAdminProducts(req, res) {
         .populate("categoryId", "name")
         .populate({
           path: "phoneModelId",
-          select: "name brandId",
-          populate: { path: "brandId", select: "name" },
+          select: "name brandId image",
+          populate: { path: "brandId", select: "name logo" },
         })
         .sort({ createdAt: -1 })
         .skip(skip)
@@ -215,14 +510,14 @@ export async function getAdminProducts(req, res) {
       Product.countDocuments(query),
     ]);
 
-    // Attach current inventory levels
+    // Attach current Inventory levels
     const productIds = products.map((p) => p._id);
     const inventories = await Inventory.find({ productId: { $in: productIds } }).lean();
-    const inventoryMap = new Map(inventories.map((i) => [i.productId.toString(), i]));
+    const invMap = new Map(inventories.map((inv) => [inv.productId.toString(), inv]));
 
     const enriched = products.map((p) => ({
       ...p,
-      inventory: inventoryMap.get(p._id.toString()) || null,
+      stock: invMap.get(p._id.toString()) || null,
     }));
 
     return res.status(200).json({
@@ -251,8 +546,13 @@ export async function createProduct(req, res) {
       sku,
       description,
       price,
+      image,
       images = [],
       specifications = {},
+      features = [],
+      finish = null,
+      theme = null,
+      kitItems = [],
       isActive = true,
       initialQuantity = 0,
       lowStockThreshold = 5,
@@ -270,6 +570,8 @@ export async function createProduct(req, res) {
       return res.status(400).json({ success: false, error: "Product with this SKU already exists" });
     }
 
+    const resolvedImage = image || (Array.isArray(images) && images[0]) || "";
+
     const product = new Product({
       categoryId,
       phoneModelId,
@@ -277,8 +579,12 @@ export async function createProduct(req, res) {
       sku: sku.trim().toUpperCase(),
       description: description ? description.trim() : "",
       price: Number(price),
-      images,
-      specifications,
+      image: resolvedImage,
+      specifications: specifications && typeof specifications === "object" ? specifications : {},
+      features: Array.isArray(features) ? features.filter(Boolean) : [],
+      finish: finish || null,
+      theme: theme ? String(theme).trim() : null,
+      kitItems: Array.isArray(kitItems) ? kitItems.filter(Boolean) : [],
       isActive,
     });
 
@@ -291,7 +597,7 @@ export async function createProduct(req, res) {
       quantity: qty,
       reservedQuantity: 0,
       availableQuantity: qty,
-      lowStockThreshold: Math.max(0, parseInt(lowStockThreshold, 10) || 5),
+      lowStockThreshold: Math.max(0, parseInt(lowStockThreshold, 10) || 10),
     });
 
     await inventory.save();
@@ -301,7 +607,7 @@ export async function createProduct(req, res) {
       message: "Product and inventory created successfully",
       data: {
         product,
-        inventory,
+        stock: inventory,
       },
     });
   } catch (error) {
@@ -311,51 +617,155 @@ export async function createProduct(req, res) {
 }
 
 /**
+ * PATCH /admin/catalog/products/:productId
+ * Update product details, price, or active status
+ */
+export async function updateProduct(req, res) {
+  try {
+    const { productId } = req.params;
+    const { name, price, description, image, isActive, specifications, features, finish, theme, kitItems } = req.body;
+
+    const updates = {};
+    if (name !== undefined) updates.name = name.trim();
+    if (price !== undefined) updates.price = Math.max(0, Number(price));
+    if (description !== undefined) updates.description = description.trim();
+    if (image !== undefined) updates.image = image;
+    if (isActive !== undefined) updates.isActive = Boolean(isActive);
+    if (specifications !== undefined) updates.specifications = specifications;
+    if (features !== undefined) updates.features = Array.isArray(features) ? features.filter(Boolean) : [];
+    if (finish !== undefined) updates.finish = finish || null;
+    if (theme !== undefined) updates.theme = theme ? String(theme).trim() : null;
+    if (kitItems !== undefined) updates.kitItems = Array.isArray(kitItems) ? kitItems.filter(Boolean) : [];
+
+    const product = await Product.findByIdAndUpdate(productId, updates, { new: true })
+      .populate("categoryId", "name")
+      .populate({
+        path: "phoneModelId",
+        select: "name brandId",
+        populate: { path: "brandId", select: "name" },
+      });
+
+    if (!product) {
+      return res.status(404).json({ success: false, error: "Product not found" });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Product updated successfully",
+      data: product,
+    });
+  } catch (error) {
+    console.error("Error in updateProduct:", error);
+    return res.status(500).json({ success: false, error: "Internal server error" });
+  }
+}
+
+/**
  * -------------------------------------------------------------
  * INVENTORY MANAGEMENT
  * -------------------------------------------------------------
  */
 
+function inferCategoryType(product) {
+  const txt = `${product?.categoryId?.name || ""} ${product?.name || ""}`.toLowerCase();
+  if (txt.includes("flip") || txt.includes("cover")) return "flip-cover";
+  if (txt.includes("glass") || txt.includes("tempered")) return "tempered-glass";
+  return "other";
+}
+
 /**
  * GET /admin/inventory
- * View full inventory with stock thresholds and low stock indicators
+ * View full Inventory records with thresholds and status; auto-creates Inventory for products missing one
  */
 export async function getInventory(req, res) {
   try {
-    const { lowStockOnly, page = 1, limit = 20 } = req.query;
+    const { lowStockOnly, search, page = 1, limit = 100 } = req.query;
     const skip = (Math.max(1, parseInt(page, 10)) - 1) * parseInt(limit, 10);
 
-    const [inventories, total] = await Promise.all([
-      Inventory.find()
+    // Ensure every product has an Inventory record
+    const [allProducts, existingInvs] = await Promise.all([
+      Product.find().select("_id").lean(),
+      Inventory.find().select("productId").lean(),
+    ]);
+    const existingIds = new Set(existingInvs.map((inv) => inv.productId.toString()));
+    const missingProducts = allProducts.filter((p) => !existingIds.has(p._id.toString()));
+    if (missingProducts.length > 0) {
+      await Inventory.insertMany(
+        missingProducts.map((p) => ({
+          productId: p._id,
+          quantity: 15,
+          reservedQuantity: 0,
+          availableQuantity: 15,
+          lowStockThreshold: 10,
+        })),
+        { ordered: false }
+      ).catch(() => {});
+    }
+
+    let productIdsFilter = null;
+    if (search && search.trim()) {
+      const matchedProducts = await Product.find({
+        $or: [
+          { name: { $regex: search.trim(), $options: "i" } },
+          { sku: { $regex: search.trim(), $options: "i" } },
+        ],
+      })
+        .select("_id")
+        .lean();
+      productIdsFilter = matchedProducts.map((p) => p._id);
+    }
+
+    const query = productIdsFilter ? { productId: { $in: productIdsFilter } } : {};
+    if (lowStockOnly === "true") {
+      query.$expr = { $lte: ["$availableQuantity", "$lowStockThreshold"] };
+    }
+
+    const [inventories, total, allInvs] = await Promise.all([
+      Inventory.find(query)
         .populate({
           path: "productId",
-          select: "name sku price isActive images categoryId phoneModelId",
+          select: "name sku price isActive image categoryId phoneModelId",
           populate: [
             { path: "categoryId", select: "name" },
-            { path: "phoneModelId", select: "name" },
+            {
+              path: "phoneModelId",
+              select: "name brandId",
+              populate: { path: "brandId", select: "name" },
+            },
           ],
         })
         .sort({ availableQuantity: 1 })
         .skip(skip)
         .limit(parseInt(limit, 10))
         .lean(),
-      Inventory.countDocuments(),
+      Inventory.countDocuments(query),
+      Inventory.find().select("quantity availableQuantity lowStockThreshold").lean(),
     ]);
 
-    let data = inventories.map((inv) => ({
-      ...inv,
-      isLowStock: inv.availableQuantity <= (inv.lowStockThreshold || 5),
-    }));
+    const data = inventories.map((inv) => {
+      const avail = inv.availableQuantity ?? inv.quantity ?? 0;
+      const thresh = inv.lowStockThreshold || 10;
+      const status = avail <= 0 ? "out_of_stock" : avail < thresh ? "low_stock" : "in_stock";
+      return {
+        ...inv,
+        status,
+        isLowStock: avail <= 0 || avail < thresh,
+      };
+    });
 
-    if (lowStockOnly === "true") {
-      data = data.filter((i) => i.isLowStock);
-    }
+    const summary = {
+      totalAvailable: allInvs.reduce((sum, s) => sum + (s.availableQuantity ?? s.quantity ?? 0), 0),
+      outOfStockCount: allInvs.filter((s) => (s.availableQuantity ?? s.quantity ?? 0) <= 0).length,
+      lowStockCount: allInvs.filter((s) => (s.availableQuantity ?? s.quantity ?? 0) < (s.lowStockThreshold || 10)).length,
+      totalSkus: allInvs.length,
+    };
 
     return res.status(200).json({
       success: true,
       total,
       page: parseInt(page, 10),
       totalPages: Math.ceil(total / parseInt(limit, 10)),
+      summary,
       data,
     });
   } catch (error) {
@@ -366,30 +776,39 @@ export async function getInventory(req, res) {
 
 /**
  * PATCH /admin/inventory/:productId
- * Adjust stock quantity or update low stock threshold
+ * Adjust Inventory quantity or update lowStockThreshold (auto-creates Inventory if missing)
  */
 export async function updateInventory(req, res) {
   try {
     const { productId } = req.params;
     const { quantity, addStock, lowStockThreshold } = req.body;
 
-    const inventory = await Inventory.findOne({ productId });
+    let inventory = await Inventory.findOne({ productId });
     if (!inventory) {
-      return res.status(404).json({ success: false, error: "Inventory record not found for this product" });
+      const prod = await Product.findById(productId).select("_id").lean();
+      if (!prod) {
+        return res.status(404).json({ success: false, error: "Product not found" });
+      }
+      inventory = new Inventory({
+        productId,
+        quantity: 0,
+        reservedQuantity: 0,
+        availableQuantity: 0,
+        lowStockThreshold: 10,
+      });
     }
 
     if (addStock !== undefined) {
-      const added = parseInt(addStock, 10);
-      inventory.quantity += added;
+      const added = Math.max(0, parseInt(addStock, 10) || 0);
+      inventory.quantity = (inventory.quantity || 0) + added;
     } else if (quantity !== undefined) {
-      inventory.quantity = Math.max(inventory.reservedQuantity, parseInt(quantity, 10));
+      inventory.quantity = Math.max(0, parseInt(quantity, 10) || 0);
     }
 
     if (lowStockThreshold !== undefined) {
-      inventory.lowStockThreshold = Math.max(0, parseInt(lowStockThreshold, 10));
+      inventory.lowStockThreshold = Math.max(0, parseInt(lowStockThreshold, 10) || 0);
     }
 
-    inventory.availableQuantity = Math.max(0, inventory.quantity - inventory.reservedQuantity);
     await inventory.save();
 
     return res.status(200).json({
@@ -399,6 +818,29 @@ export async function updateInventory(req, res) {
     });
   } catch (error) {
     console.error("Error in updateInventory:", error);
+    return res.status(500).json({ success: false, error: "Internal server error" });
+  }
+}
+
+/**
+ * GET /admin/addresses
+ * List all saved customer & business addresses across bookings
+ */
+export async function getAdminAddresses(req, res) {
+  try {
+    const addresses = await Address.find()
+      .populate("userId", "name email phone role")
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .lean();
+
+    return res.status(200).json({
+      success: true,
+      count: addresses.length,
+      data: addresses,
+    });
+  } catch (error) {
+    console.error("Error in getAdminAddresses:", error);
     return res.status(500).json({ success: false, error: "Internal server error" });
   }
 }
@@ -415,12 +857,21 @@ export async function updateInventory(req, res) {
  */
 export async function getAdminOrders(req, res) {
   try {
-    const { status, deliveryStatus, customerType, page = 1, limit = 20 } = req.query;
+    const { status, deliveryStatus, customerType, search, page = 1, limit = 30 } = req.query;
     const query = {};
 
     if (status) query.orderStatus = status;
     if (deliveryStatus) query.deliveryStatus = deliveryStatus;
     if (customerType) query.customerType = customerType;
+    if (search && search.trim()) {
+      const rx = { $regex: search.trim(), $options: "i" };
+      query.$or = [
+        { orderNumber: rx },
+        { "shippingAddress.name": rx },
+        { "shippingAddress.phone": rx },
+        { "shippingAddress.city": rx },
+      ];
+    }
 
     const skip = (Math.max(1, parseInt(page, 10)) - 1) * parseInt(limit, 10);
 
@@ -428,6 +879,11 @@ export async function getAdminOrders(req, res) {
       Order.find(query)
         .populate("userId", "name email phone")
         .populate("assignedDeliveryPartnerId", "name email role")
+        .populate({
+          path: "items.productId",
+          select: "name sku categoryId",
+          populate: { path: "categoryId", select: "name" },
+        })
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(parseInt(limit, 10))

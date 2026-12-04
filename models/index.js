@@ -13,7 +13,7 @@ import OrderStatusHistory from "./orderStatusHistoryModel.js";
 import Payment from "./paymentModel.js";
 import Delivery from "./deliveryModel.js";
 import Notification from "./notificationModel.js";
-import Stock from "./stockModel.js";
+import Offer from "./offerModel.js";
 
 export {
   User,
@@ -24,7 +24,6 @@ export {
   Category,
   Product,
   Inventory,
-  Stock,
   Cart,
   Address,
   Order,
@@ -32,4 +31,5 @@ export {
   Payment,
   Delivery,
   Notification,
+  Offer,
 };

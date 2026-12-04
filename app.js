@@ -12,6 +12,9 @@ import orderRoutes from "./routes/orderRoutes.js"
 import deliveryRoutes from "./routes/deliveryRoutes.js"
 import adminRoutes from "./routes/adminRoutes.js"
 import webhookRoutes from "./routes/webhookRoutes.js"
+import businessRoutes from "./routes/businessRoutes.js"
+import decorateKitRoutes from "./routes/decorateKitRoutes.js"
+import offerRoutes from "./routes/offerRoutes.js"
 await connectDB()
 const app = express()
 app.set('trust proxy', true);
@@ -36,7 +39,13 @@ app.use(cors({
   },
   credentials: true,
 }))
-app.use(express.json())
+app.use(
+  express.json({
+    verify: (req, _res, buf) => {
+      req.rawBody = buf;
+    },
+  })
+)
 app.use(cookieParser(process.env.SECRET_KEY))
 app.get('/', (req, res) => {
   return res.json({ message: "checking success " })
@@ -56,6 +65,9 @@ app.use("/orders", orderRoutes)
 app.use("/delivery", deliveryRoutes)
 app.use("/admin", adminRoutes)
 app.use("/webhooks", webhookRoutes)
+app.use("/business", businessRoutes)
+app.use("/decorate-kits", decorateKitRoutes)
+app.use("/offers", offerRoutes)
 
 app.listen(process.env.PORT, () => {
   console.log(`Listening at port ${process.env.PORT}`);

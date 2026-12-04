@@ -48,6 +48,33 @@ const productSchema = new Schema(
       type: [String],
       default: [],
     },
+    finish: {
+      type: String,
+      enum: ["matte", "glossy", "carbon", "metallic", "custom", null],
+      default: null,
+    },
+    theme: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+    kitItems: {
+      type: [String],
+      default: [],
+    },
+    rating: {
+      average: {
+        type: Number,
+        default: 4.8,
+        min: 0,
+        max: 5,
+      },
+      count: {
+        type: Number,
+        default: 0,
+        min: 0,
+      },
+    },
     isActive: {
       type: Boolean,
       default: true,

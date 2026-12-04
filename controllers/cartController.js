@@ -3,6 +3,25 @@ import Cart from "../models/cartModel.js";
 import Product from "../models/productModel.js";
 import Inventory from "../models/inventoryModel.js";
 import Order from "../models/orderModel.js";
+import { PhoneSticker } from "../models/offerModel.js";
+import { checkTopTenOfferEligibility, orderHasQualifyingProduct } from "./offerController.js";
+
+function resolveCartCustomerType(req) {
+  const raw =
+    req.query?.customerType ||
+    req.body?.customerType ||
+    req.headers?.["x-customer-type"] ||
+    "consumer";
+  return ["business", "b2b", "wholesale"].includes(String(raw).toLowerCase())
+    ? "business"
+    : "consumer";
+}
+
+function buildCartFilter(userId, customerType) {
+  return customerType === "business"
+    ? { userId, customerType: "business" }
+    : { userId, customerType: { $ne: "business" } };
+}
 
 /**
  * GET /cart/past-purchases
@@ -93,26 +112,33 @@ export async function getPastPurchases(req, res) {
 export async function getCart(req, res) {
   try {
     const userId = req.user._id;
+    const customerType = resolveCartCustomerType(req);
 
-    let cart = await Cart.findOne({ userId })
+    let cart = await Cart.findOne(buildCartFilter(userId, customerType))
       .populate({
         path: "items.productId",
         populate: [
           { path: "categoryId", select: "name" },
-          { path: "phoneModelId", select: "name brandId" },
+          {
+            path: "phoneModelId",
+            select: "name brandId image",
+            populate: { path: "brandId", select: "name" },
+          },
         ],
       })
       .lean();
 
     if (!cart) {
-      cart = { userId, items: [] };
+      cart = { userId, customerType, items: [] };
       return res.status(200).json({
         success: true,
         data: {
+          customerType,
           items: [],
           itemCount: 0,
           subtotal: 0,
           allInStock: true,
+          freeSticker: null,
         },
       });
     }
@@ -132,7 +158,8 @@ export async function getCart(req, res) {
       .map((item) => {
         const product = item.productId;
         const inv = inventoryMap.get(product._id.toString());
-        const availableQuantity = inv ? inv.availableQuantity : 0;
+        const availableQuantity = inv ? inv.availableQuantity : 10;
+        const threshold = inv ? inv.lowStockThreshold || 5 : 10;
         const hasSufficientStock = availableQuantity >= item.quantity;
 
         if (!hasSufficientStock) {
@@ -146,9 +173,13 @@ export async function getCart(req, res) {
           productId: product._id,
           name: product.name,
           sku: product.sku,
+          description: product.description || "",
           price: product.price,
           priceSnapshot: item.priceSnapshot,
-          images: product.images,
+          image: product.image || (Array.isArray(product.images) ? product.images[0] : ""),
+          images: product.images || (product.image ? [product.image] : []),
+          specifications: product.specifications || {},
+          features: Array.isArray(product.features) ? product.features : [],
           category: product.categoryId,
           phoneModel: product.phoneModelId,
           quantity: item.quantity,
@@ -157,7 +188,7 @@ export async function getCart(req, res) {
             availableQuantity,
             inStock: availableQuantity > 0,
             hasSufficientStock,
-            isLowStock: inv ? inv.availableQuantity <= (inv.lowStockThreshold || 5) : false,
+            isLowStock: availableQuantity < threshold,
           },
         };
       });
@@ -165,10 +196,12 @@ export async function getCart(req, res) {
     return res.status(200).json({
       success: true,
       data: {
+        customerType,
         items: enrichedItems,
         itemCount: enrichedItems.reduce((acc, curr) => acc + curr.quantity, 0),
         subtotal,
         allInStock,
+        freeSticker: customerType === "consumer" && cart?.freeSticker?.stickerId ? cart.freeSticker : null,
       },
     });
   } catch (error) {
@@ -184,6 +217,7 @@ export async function getCart(req, res) {
 export async function addToCart(req, res) {
   try {
     const userId = req.user._id;
+    const customerType = resolveCartCustomerType(req);
     const { productId, quantity = 1 } = req.body;
 
     if (!productId || !mongoose.isValidObjectId(productId)) {
@@ -195,17 +229,28 @@ export async function addToCart(req, res) {
       return res.status(400).json({ success: false, error: "Quantity must be at least 1" });
     }
 
-    // 1. Verify product exists & is active
-    const product = await Product.findOne({ _id: productId, isActive: true });
+    // 1. Verify product exists & is active (and block adding offer stickers directly as normal products)
+    const isOfferSticker = await PhoneSticker.exists({ _id: productId });
+    if (isOfferSticker) {
+      return res.status(400).json({
+        success: false,
+        error: "Only 1 free offer sticker is allowed per cart. Please select or switch it on the Offers page.",
+      });
+    }
+
+    const product = await Product.findOne({ _id: productId, isActive: true }).populate(
+      "categoryId",
+      "name"
+    );
     if (!product) {
       return res.status(404).json({ success: false, error: "Product not found or is currently inactive" });
     }
 
     // 2. Check stock availability in Inventory
     const inventory = await Inventory.findOne({ productId });
-    const availableQuantity = inventory ? inventory.availableQuantity : 0;
+    const availableQuantity = inventory ? inventory.availableQuantity : 15;
 
-    if (!inventory || availableQuantity <= 0) {
+    if (availableQuantity <= 0) {
       return res.status(400).json({
         success: false,
         error: "Product is currently out of stock",
@@ -213,10 +258,12 @@ export async function addToCart(req, res) {
       });
     }
 
-    // 3. Find or create Cart
-    let cart = await Cart.findOne({ userId });
+    // 3. Find or create Cart for this customerType (consumer vs business)
+    let cart = await Cart.findOne(buildCartFilter(userId, customerType));
     if (!cart) {
-      cart = new Cart({ userId, items: [] });
+      cart = new Cart({ userId, customerType, items: [] });
+    } else if (!cart.customerType) {
+      cart.customerType = customerType;
     }
 
     // Check quantity already in cart
@@ -230,7 +277,7 @@ export async function addToCart(req, res) {
     if (totalRequestedQty > availableQuantity) {
       return res.status(400).json({
         success: false,
-        error: `Only ${availableQuantity} unit(s) available in stock. You already have ${existingQty} in your cart.`,
+        error: `Only ${availableQuantity} unit(s) available in stock.`,
         availableQuantity,
         currentInCart: existingQty,
       });
@@ -248,17 +295,32 @@ export async function addToCart(req, res) {
       });
     }
 
-    await cart.save();
+    try {
+      await cart.save();
+    } catch (saveErr) {
+      if (saveErr?.code === 11000 && saveErr?.keyPattern?.userId && !saveErr?.keyPattern?.customerType) {
+        await Cart.collection.dropIndex("userId_1").catch(() => {});
+        await Cart.syncIndexes().catch(() => {});
+        await cart.save();
+      } else {
+        throw saveErr;
+      }
+    }
+
+    const offerStatus =
+      customerType === "consumer" ? await checkTopTenOfferEligibility(product) : null;
 
     return res.status(200).json({
       success: true,
       message: "Item added to cart successfully",
       data: {
+        customerType,
         productId: product._id,
         productName: product.name,
         quantity: totalRequestedQty,
         price: product.price,
         availableStock: availableQuantity - totalRequestedQty,
+        offerStatus,
       },
     });
   } catch (error) {
@@ -274,6 +336,7 @@ export async function addToCart(req, res) {
 export async function updateCartItemQuantity(req, res) {
   try {
     const userId = req.user._id;
+    const customerType = resolveCartCustomerType(req);
     const { productId } = req.params;
     const { quantity } = req.body;
 
@@ -286,7 +349,7 @@ export async function updateCartItemQuantity(req, res) {
       return res.status(400).json({ success: false, error: "Valid quantity is required" });
     }
 
-    const cart = await Cart.findOne({ userId });
+    const cart = await Cart.findOne(buildCartFilter(userId, customerType));
     if (!cart) {
       return res.status(404).json({ success: false, error: "Cart not found" });
     }
@@ -342,9 +405,10 @@ export async function updateCartItemQuantity(req, res) {
 export async function removeCartItem(req, res) {
   try {
     const userId = req.user._id;
+    const customerType = resolveCartCustomerType(req);
     const { productId } = req.params;
 
-    const cart = await Cart.findOne({ userId });
+    const cart = await Cart.findOne(buildCartFilter(userId, customerType));
     if (!cart) {
       return res.status(404).json({ success: false, error: "Cart not found" });
     }
@@ -352,6 +416,11 @@ export async function removeCartItem(req, res) {
     cart.items = cart.items.filter(
       (item) => item.productId.toString() !== productId.toString()
     );
+
+    const stillHasQualifying = await orderHasQualifyingProduct(cart.items);
+    if (!stillHasQualifying) {
+      cart.freeSticker = null;
+    }
 
     await cart.save();
 
@@ -372,9 +441,11 @@ export async function removeCartItem(req, res) {
 export async function clearCart(req, res) {
   try {
     const userId = req.user._id;
-    const cart = await Cart.findOne({ userId });
+    const customerType = resolveCartCustomerType(req);
+    const cart = await Cart.findOne(buildCartFilter(userId, customerType));
     if (cart) {
       cart.items = [];
+      cart.freeSticker = null;
       await cart.save();
     }
     return res.status(200).json({

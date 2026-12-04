@@ -82,14 +82,13 @@ const addressSchema = new Schema(
 );
 
 // Pre-save hook: ensure only one address is default per user
-addressSchema.pre("save", async function (next) {
+addressSchema.pre("save", async function () {
   if (this.isDefault && (this.isModified("isDefault") || this.isNew)) {
     await this.constructor.updateMany(
       { userId: this.userId, _id: { $ne: this._id } },
       { $set: { isDefault: false } }
     );
   }
-  next();
 });
 
 const Address = model("Address", addressSchema);

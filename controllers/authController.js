@@ -9,6 +9,8 @@ import { loginSchema, loginWithGoogleSchema, registerSchema } from '../validator
 import z from 'zod';
 import { sendOTPEmail } from '../utils/sendingEmail.js';
 import OTP from '../models/OTPModel.js';
+import BusinessProfile from '../models/businessProfileModel.js';
+import Order from '../models/orderModel.js';
 
 export const sendOTP = async (req, res) => {
     const email = req.email
@@ -25,7 +27,11 @@ export const verifyOTP = async (req, res) => {
 export const userDetailController = async (req, res) => {
     const user = req.user
     if (!user) return res.status(401).json({ error: "Unauthorized" })
-    return res.status(200).json({ name: user.name, email: user.email, picture: user.picture, role: user.role })
+    const [hasBusinessAccount, hasIndividualAccount] = await Promise.all([
+        BusinessProfile.exists({ userId: user._id }).then(Boolean),
+        Order.exists({ userId: user._id, customerType: "consumer" }).then(Boolean),
+    ])
+    return res.status(200).json({ name: user.name, email: user.email, phone: user.phone || null, picture: user.picture, role: user.role, hasBusinessAccount, hasIndividualAccount })
 }
 export const registerContoller = async (req, res, next) => {
 

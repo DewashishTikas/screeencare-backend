@@ -6,6 +6,9 @@ import {
   outForDelivery,
   completeOrder,
   cancelWithReason,
+  getTechnicianEarnings,
+  getTechnicianProfile,
+  updateTechnicianProfile,
 } from "../controllers/deliveryController.js";
 import { validateUser } from "../middleware/validateUser.js";
 import { authorizeRoles } from "../middleware/authorizeRoles.js";
@@ -23,6 +26,15 @@ router.use(authorizeRoles("technician", "admin"));
 
 // View assigned tasks/deliveries
 router.get("/my-orders", getMyAssignedOrders);
+
+// Technician earnings & payout breakdown
+router.get("/earnings", getTechnicianEarnings);
+
+// Technician profile (contact number management)
+router.get("/profile", getTechnicianProfile);
+router.post("/profile", updateTechnicianProfile);
+router.put("/profile", updateTechnicianProfile);
+router.patch("/profile", updateTechnicianProfile);
 
 // State change: Pick up product to send/dispatch
 router.patch("/orders/:orderId/pickup", pickupOrder);

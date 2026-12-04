@@ -4,21 +4,15 @@ import PhoneBrand from "../models/phoneBrandModel.js";
 import Category from "../models/categoryModel.js";
 import Product from "../models/productModel.js";
 import Inventory from "../models/inventoryModel.js";
-import Stock from "../models/stockModel.js";
 
 /**
- * Helper to resolve or initialize Stock model for accessories
+ * Helper to resolve or initialize Inventory model for accessories
  */
 async function resolveStockForProducts(products, defaultCategoryType = "tempered-glass") {
   if (!products || products.length === 0) return new Map();
 
   const productIds = products.map((p) => p._id).filter(Boolean);
-  const [stocks, inventories] = await Promise.all([
-    Stock.find({ productId: { $in: productIds } }).lean(),
-    Inventory.find({ productId: { $in: productIds } }).lean(),
-  ]);
-
-  const stockMap = new Map(stocks.map((s) => [s.productId.toString(), s]));
+  const inventories = await Inventory.find({ productId: { $in: productIds } }).lean();
   const invMap = new Map(inventories.map((inv) => [inv.productId.toString(), inv]));
 
   const resolvedStockMap = new Map();
@@ -27,37 +21,35 @@ async function resolveStockForProducts(products, defaultCategoryType = "tempered
     const pid = product._id?.toString();
     if (!pid) continue;
 
-    let stockDoc = stockMap.get(pid);
-    if (!stockDoc) {
-      // Alternate realistic stock quantities including items < 10
+    let invDoc = invMap.get(pid);
+    if (!invDoc) {
       const initialQty = idx % 2 === 0 ? (4 + (idx * 2) % 5) : (12 + idx);
-      const isFlip = /flip/i.test(product.name || defaultCategoryType);
       try {
-        stockDoc = await Stock.findOneAndUpdate(
+        invDoc = await Inventory.findOneAndUpdate(
           { productId: product._id },
           {
             $setOnInsert: {
               productId: product._id,
-              categoryType: isFlip ? "flip-cover" : "tempered-glass",
               quantity: initialQty,
+              reservedQuantity: 0,
+              availableQuantity: initialQty,
               lowStockThreshold: 10,
-              status: initialQty < 10 ? "low_stock" : "in_stock",
             },
           },
           { upsert: true, new: true, setDefaultsOnInsert: true }
         ).lean();
-      } catch (err) {
-        stockDoc = {
+      } catch {
+        invDoc = {
           quantity: initialQty,
+          reservedQuantity: 0,
+          availableQuantity: initialQty,
           lowStockThreshold: 10,
-          status: initialQty < 10 ? "low_stock" : "in_stock",
         };
       }
     }
 
-    const inv = invMap.get(pid);
-    const qty = stockDoc?.quantity ?? inv?.availableQuantity ?? 6;
-    const isLow = qty < 10;
+    const qty = invDoc?.availableQuantity ?? 6;
+    const isLow = qty < (invDoc?.lowStockThreshold || 10);
 
     resolvedStockMap.set(pid, {
       quantity: qty,
@@ -297,6 +289,7 @@ async function getPhoneAccessoriesByCategory(req, res, { categoryRegex, defaultC
         image: resolvedImage,
         brandName,
         phoneModelName: phone.name,
+        rating: product.rating || { average: 4.8, count: 0 },
         stock: stockInfo,
       };
     });
@@ -356,22 +349,20 @@ export async function getAccessoriesForPhone(req, res) {
     const phone = req.phone;
     const { category } = req.query;
 
-    const productQuery = {
-      phoneModelId: phone._id,
-      isActive: true,
-    };
-
     let matchedCategoryIds = [];
     let catRegex = null;
+    let excludeRegex = null;
+
     if (category) {
       if (mongoose.isValidObjectId(category)) {
         matchedCategoryIds = [new mongoose.Types.ObjectId(category)];
-        productQuery.categoryId = matchedCategoryIds[0];
       } else {
-        if (/tempered/i.test(category)) {
-          catRegex = /tempered\s*glass/i;
-        } else if (/flip/i.test(category)) {
-          catRegex = /flip\s*cover/i;
+        if (/tempered|glass/i.test(category)) {
+          catRegex = /tempered|glass/i;
+          excludeRegex = /flip/i;
+        } else if (/flip|cover/i.test(category)) {
+          catRegex = /flip|cover/i;
+          excludeRegex = /tempered/i;
         } else if (/privacy/i.test(category)) {
           catRegex = /privacy/i;
         } else {
@@ -381,31 +372,56 @@ export async function getAccessoriesForPhone(req, res) {
 
         const matchedCats = await Category.find({
           name: catRegex,
-          status: "active",
         }).select("_id name").lean();
 
         if (matchedCats.length > 0) {
           matchedCategoryIds = matchedCats.map((c) => c._id);
-          productQuery.categoryId = { $in: matchedCategoryIds };
-        } else {
-          productQuery.name = catRegex;
         }
       }
     }
 
-    let products = await Product.find(productQuery)
+    const escapedPhoneName = (phone.name || "").trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const phoneMatchClause = escapedPhoneName
+      ? {
+          $or: [
+            { phoneModelId: phone._id },
+            { "specifications.compatibility": { $regex: escapedPhoneName, $options: "i" } },
+            { name: { $regex: escapedPhoneName, $options: "i" } },
+          ],
+        }
+      : { phoneModelId: phone._id };
+
+    const categoryConditions = [];
+    if (matchedCategoryIds.length > 0) {
+      categoryConditions.push({ categoryId: { $in: matchedCategoryIds } });
+    }
+    if (catRegex) {
+      categoryConditions.push({ name: catRegex });
+    }
+
+    const andClauses = [{ isActive: true }, phoneMatchClause];
+    if (categoryConditions.length > 0) {
+      andClauses.push({ $or: categoryConditions });
+    }
+    if (excludeRegex) {
+      andClauses.push({ name: { $not: excludeRegex } });
+    }
+
+    let products = await Product.find({ $and: andClauses })
       .populate("categoryId", "name")
       .lean();
 
-    // If no exact phoneModelId products found, fallback to category active products tailored for this phone
+    // If no products matched this phone, fallback strictly within the requested category
     if (products.length === 0) {
-      const fallbackQuery = { isActive: true };
-      if (matchedCategoryIds.length > 0) {
-        fallbackQuery.categoryId = { $in: matchedCategoryIds };
-      } else if (catRegex) {
-        fallbackQuery.name = catRegex;
+      const fallbackClauses = [{ isActive: true }];
+      if (categoryConditions.length > 0) {
+        fallbackClauses.push({ $or: categoryConditions });
       }
-      const templates = await Product.find(fallbackQuery)
+      if (excludeRegex) {
+        fallbackClauses.push({ name: { $not: excludeRegex } });
+      }
+
+      const templates = await Product.find({ $and: fallbackClauses })
         .populate("categoryId", "name")
         .limit(4)
         .lean();
@@ -414,7 +430,7 @@ export async function getAccessoriesForPhone(req, res) {
         products = templates.map((tmpl) => ({
           ...tmpl,
           name: `${phone.name} ${tmpl.categoryId?.name || tmpl.name}`,
-          description: tmpl.description || `High quality ${tmpl.categoryId?.name || 'accessory'} custom-fitted for ${phone.name}.`,
+          description: tmpl.description || `High quality ${tmpl.categoryId?.name || "accessory"} custom-fitted for ${phone.name}.`,
         }));
       }
     }
@@ -440,6 +456,7 @@ export async function getAccessoriesForPhone(req, res) {
         image: resolvedImage,
         brandName,
         phoneModelName: phone.name,
+        rating: product.rating || { average: 4.8, count: 0 },
         stock: stockInfo,
       };
     });
@@ -459,5 +476,48 @@ export async function getAccessoriesForPhone(req, res) {
   } catch (error) {
     console.error("Error in getAccessoriesForPhone:", error);
     return res.status(500).json({ success: false, error: "Internal server error" });
+  }
+}
+
+/**
+ * POST /phones/products/:productId/rating
+ * Submit a 1-5 star rating for a product and update its average & count in MongoDB
+ */
+export async function rateProduct(req, res) {
+  try {
+    const { productId } = req.params;
+    const score = Number(req.body?.rating);
+
+    if (!mongoose.isValidObjectId(productId)) {
+      return res.status(400).json({ success: false, error: "Invalid productId" });
+    }
+    if (!Number.isFinite(score) || score < 1 || score > 5) {
+      return res.status(400).json({ success: false, error: "Rating must be between 1 and 5" });
+    }
+
+    const product = await Product.findById(productId);
+    if (!product) {
+      return res.status(404).json({ success: false, error: "Product not found" });
+    }
+
+    const prevCount = product.rating?.count || 0;
+    const prevAvg = product.rating?.average ?? 4.8;
+    const nextCount = prevCount + 1;
+    const nextAvg =
+      prevCount === 0
+        ? Math.round(score * 10) / 10
+        : Math.round(((prevAvg * prevCount + score) / nextCount) * 10) / 10;
+
+    product.rating = { average: nextAvg, count: nextCount };
+    await product.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Thank you for rating this product!",
+      data: product.rating,
+    });
+  } catch (error) {
+    console.error("Error in rateProduct:", error);
+    return res.status(500).json({ success: false, error: "Failed to submit rating" });
   }
 }

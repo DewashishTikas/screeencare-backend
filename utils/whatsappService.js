@@ -186,14 +186,18 @@ export async function sendCustomerOrderStatusWhatsApp({ customerPhone, customerN
         `Please ensure someone is available at: ${order.shippingAddress.addressLine1}, ${order.shippingAddress.city}.`;
       break;
 
-    case "delivered":
+    case "delivered": {
       templateName = process.env.META_WA_TEMPLATE_ORDER_DELIVERED;
+      const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+      const rateUrl = `${frontendUrl}/rate?orderNumber=${encodeURIComponent(order.orderNumber)}`;
       message =
         `🎉 *Order Completed - ScreenCare*\n\n` +
         `Hello *${customerName}*,\n` +
         `Your Order *#${order.orderNumber}* has been successfully delivered and completed!\n` +
-        `Thank you for trusting ScreenCare for your phone accessories & protection.`;
+        `Thank you for trusting ScreenCare for your phone accessories & protection.\n\n` +
+        `⭐ *Rate your experience:*\n${rateUrl}`;
       break;
+    }
 
     case "cancelled":
       templateName = process.env.META_WA_TEMPLATE_ORDER_CANCELLED;
@@ -213,5 +217,26 @@ export async function sendCustomerOrderStatusWhatsApp({ customerPhone, customerN
     to: customerPhone,
     message,
     templateName,
+  });
+}
+
+/**
+ * 3. Send dedicated WhatsApp rating invitation after order is received by customer
+ */
+export async function sendCustomerRatingWhatsApp({ customerPhone, customerName, order }) {
+  if (!customerPhone || !order?.orderNumber) return;
+  const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+  const rateUrl = `${frontendUrl}/rate?orderNumber=${encodeURIComponent(order.orderNumber)}`;
+
+  const message =
+    `⭐ *How was your ScreenCare installation?*\n\n` +
+    `Hello *${customerName || "Customer"}*,\n` +
+    `Your Order *#${order.orderNumber}* has been delivered.\n` +
+    `Please take 10 seconds to rate your experience:\n${rateUrl}`;
+
+  return await sendWhatsAppMessage({
+    to: customerPhone,
+    message,
+    templateName: process.env.META_WA_TEMPLATE_ORDER_RATING,
   });
 }

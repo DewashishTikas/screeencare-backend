@@ -5,10 +5,19 @@ import Payment from "../models/paymentModel.js";
 import Cart from "../models/cartModel.js";
 import Product from "../models/productModel.js";
 import Inventory from "../models/inventoryModel.js";
+import { PhoneSticker } from "../models/offerModel.js";
 import Address from "../models/addressModel.js";
+import BusinessProfile from "../models/businessProfileModel.js";
 import OrderStatusHistory from "../models/orderStatusHistoryModel.js";
 import Notification from "../models/notificationModel.js";
 import { sendCustomerOrderStatusWhatsApp } from "../utils/whatsappService.js";
+import { recordPaymentWebhookEvent } from "./paymentWebhookController.js";
+import {
+  reserveOrDeductStockAtomically,
+  finalizeReservedStock,
+  releaseReservedStock,
+} from "../utils/stockService.js";
+import { redeemTopTenOfferForOrder } from "./offerController.js";
 
 /**
  * Helper to call Razorpay Orders API using native fetch
@@ -97,6 +106,15 @@ export async function createPaymentOrder(req, res) {
 
     // Business details handling
     const isBusiness = customerType === "business" || resolvedBilling.addressType === "business";
+    if (!isBusiness) {
+      const hasBizAccount = await BusinessProfile.exists({ userId });
+      if (hasBizAccount) {
+        return res.status(403).json({
+          success: false,
+          error: "You have a registered Business Account and cannot place Individual orders. Please prepare your Business plan first.",
+        });
+      }
+    }
     const finalBusinessName = businessName || resolvedBilling.businessName || resolvedShipping.businessName || null;
     const finalGstin = gstin || resolvedBilling.gstin || resolvedShipping.gstin || null;
     const finalPan = pan || resolvedBilling.pan || resolvedShipping.pan || null;
@@ -108,13 +126,25 @@ export async function createPaymentOrder(req, res) {
       });
     }
 
+    if (isBusiness && shippingAddressId && mongoose.isValidObjectId(shippingAddressId)) {
+      await BusinessProfile.findOneAndUpdate(
+        { userId },
+        { $set: { addressId: shippingAddressId } },
+        { sort: { updatedAt: -1 } }
+      );
+    }
+
     // 3. Resolve items from direct input or from Cart
+    const cartCustomerType = isBusiness ? "business" : "consumer";
+    const cartFilter = isBusiness
+      ? { userId, customerType: "business" }
+      : { userId, customerType: { $ne: "business" } };
     let orderItemsRaw = [];
+    const cart = await Cart.findOne(cartFilter).lean();
 
     if (Array.isArray(directItems) && directItems.length > 0) {
       orderItemsRaw = directItems;
     } else {
-      const cart = await Cart.findOne({ userId }).lean();
       if (!cart || !cart.items || cart.items.length === 0) {
         return res.status(400).json({
           success: false,
@@ -127,32 +157,64 @@ export async function createPaymentOrder(req, res) {
       }));
     }
 
-    // 4. Verify products & check inventory stock availability
+    // 4. Verify products & check Inventory availability
     const productIds = orderItemsRaw.map((i) => i.productId);
-    const [products, inventories] = await Promise.all([
+    const [products, allMatchingProducts, stickersInItems, inventories] = await Promise.all([
       Product.find({ _id: { $in: productIds }, isActive: true }).lean(),
+      Product.find({ _id: { $in: productIds } }).select("_id name isActive").lean(),
+      PhoneSticker.find({ _id: { $in: productIds } }).lean(),
       Inventory.find({ productId: { $in: productIds } }),
     ]);
 
     const productMap = new Map(products.map((p) => [p._id.toString(), p]));
+    const allProductMap = new Map(allMatchingProducts.map((p) => [p._id.toString(), p]));
+    const stickerMap = new Map(stickersInItems.map((s) => [s._id.toString(), s]));
     const inventoryMap = new Map(inventories.map((inv) => [inv.productId.toString(), inv]));
 
     const validatedOrderItems = [];
+    const orphanedCartProductIds = [];
+    let resolvedFreeSticker = !isBusiness && cart?.freeSticker?.stickerId ? cart.freeSticker : null;
     let subtotal = 0;
 
     for (const item of orderItemsRaw) {
       const prodIdStr = item.productId.toString();
+      const stickerMatch = stickerMap.get(prodIdStr);
+      if (stickerMatch) {
+        if (!isBusiness && !resolvedFreeSticker) {
+          resolvedFreeSticker = {
+            stickerId: stickerMatch._id,
+            name: stickerMatch.name,
+            sku: stickerMatch.sku || "STICKER-FREE",
+            image: stickerMatch.image || "",
+            quantity: 1,
+          };
+        }
+        continue;
+      }
+
       const product = productMap.get(prodIdStr);
       const inventory = inventoryMap.get(prodIdStr);
 
       if (!product) {
+        const inactiveMatch = allProductMap.get(prodIdStr);
+        if (inactiveMatch) {
+          return res.status(400).json({
+            success: false,
+            error: `Product "${inactiveMatch.name}" is currently unavailable`,
+          });
+        }
+        // Orphaned/deleted product ID sitting in cart.items (invisible to GET /cart)
+        if (!Array.isArray(directItems) || directItems.length === 0) {
+          orphanedCartProductIds.push(item.productId);
+          continue;
+        }
         return res.status(400).json({
           success: false,
           error: `Product with ID ${prodIdStr} is no longer available`,
         });
       }
 
-      const availableQuantity = inventory ? inventory.availableQuantity : 0;
+      const availableQuantity = inventory ? inventory.availableQuantity : 15;
       if (item.quantity > availableQuantity) {
         return res.status(400).json({
           success: false,
@@ -175,24 +237,28 @@ export async function createPaymentOrder(req, res) {
       });
     }
 
+    if (orphanedCartProductIds.length > 0) {
+      await Cart.updateOne(
+        cartFilter,
+        { $pull: { items: { productId: { $in: orphanedCartProductIds } } } }
+      );
+    }
+
+    if (validatedOrderItems.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: "Your cart has no available products. Please add an active product before proceeding to payment.",
+      });
+    }
+
     // 5. Calculate taxes and totals (standard 18% GST calculation)
     const tax = Math.round(subtotal * 0.18 * 100) / 100;
     const deliveryFee = subtotal >= 500 ? 0 : 50;
     const discount = 0;
     const grandTotal = subtotal + tax + deliveryFee - discount;
 
-    // 6. Atomically reserve inventory stock for this order
-    for (const item of validatedOrderItems) {
-      await Inventory.findOneAndUpdate(
-        { productId: item.productId, availableQuantity: { $gte: item.quantity } },
-        {
-          $inc: {
-            reservedQuantity: item.quantity,
-            availableQuantity: -item.quantity,
-          },
-        }
-      );
-    }
+    // 6. Atomically reserve Stock & Inventory (with rollback if any item lacks stock)
+    await reserveOrDeductStockAtomically(validatedOrderItems, { mode: "reserve" });
 
     // 7. Create internal Order
     const orderNumber = `ORD-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -235,6 +301,16 @@ export async function createPaymentOrder(req, res) {
       discount,
       tax,
       grandTotal,
+      freeSticker: resolvedFreeSticker
+        ? {
+            offerId: resolvedFreeSticker.offerId || null,
+            stickerId: resolvedFreeSticker.stickerId,
+            name: resolvedFreeSticker.name || "Free Phone Sticker",
+            sku: resolvedFreeSticker.sku || "STICKER-FREE",
+            image: resolvedFreeSticker.image || "",
+            quantity: 1,
+          }
+        : undefined,
       paymentStatus: "pending",
       orderStatus: "placed",
       deliveryStatus: "pending",
@@ -310,7 +386,9 @@ export async function createPaymentOrder(req, res) {
     });
   } catch (error) {
     console.error("Error in createPaymentOrder:", error);
-    return res.status(500).json({ success: false, error: error.message || "Internal server error" });
+    return res
+      .status(error.statusCode || 500)
+      .json({ success: false, error: error.message || "Internal server error" });
   }
 }
 
@@ -352,13 +430,20 @@ export async function verifyPayment(req, res) {
       return res.status(404).json({ success: false, error: "Order not found" });
     }
 
-    // If order already paid, return success
-    if (order.paymentStatus === "paid") {
+    // If order already paid/confirmed (e.g. by webhook or a prior verify call), return success idempotently
+    if (order.paymentStatus === "paid" || order.paymentStatus === "completed") {
       return res.status(200).json({
         success: true,
         message: "Payment already verified",
-        orderId: order._id,
-        orderNumber: order.orderNumber,
+        data: {
+          orderId: order._id,
+          orderNumber: order.orderNumber,
+          grandTotal: order.grandTotal,
+          paymentStatus: order.paymentStatus,
+          orderStatus: order.orderStatus,
+          customerType: order.customerType,
+          paymentId: razorpay_payment_id,
+        },
       });
     }
 
@@ -399,17 +484,7 @@ export async function verifyPayment(req, res) {
       await order.save();
 
       // Release reserved stock back to available stock
-      for (const item of order.items) {
-        await Inventory.findOneAndUpdate(
-          { productId: item.productId },
-          {
-            $inc: {
-              reservedQuantity: -item.quantity,
-              availableQuantity: item.quantity,
-            },
-          }
-        );
-      }
+      await releaseReservedStock(order.items);
 
       await OrderStatusHistory.create({
         orderId: order._id,
@@ -424,44 +499,60 @@ export async function verifyPayment(req, res) {
       });
     }
 
-    // 4. Payment verified successfully!
+    // 4. Payment verified successfully! Atomically claim order so verify & webhook cannot run twice
+    const claimedOrder = await Order.findOneAndUpdate(
+      { _id: order._id, paymentStatus: { $nin: ["paid", "completed"] } },
+      { $set: { paymentStatus: "paid", orderStatus: "confirmed" } },
+      { new: true }
+    );
+
+    if (!claimedOrder) {
+      return res.status(200).json({
+        success: true,
+        message: "Payment already verified",
+        data: {
+          orderId: order._id,
+          orderNumber: order.orderNumber,
+          grandTotal: order.grandTotal,
+          paymentStatus: order.paymentStatus,
+          orderStatus: order.orderStatus,
+          customerType: order.customerType,
+          paymentId: razorpay_payment_id,
+        },
+      });
+    }
+    order = claimedOrder;
+
+    await redeemTopTenOfferForOrder(order, order.userId);
+
     // Update Payment
-    await Payment.findOneAndUpdate(
+    const updatedPayment = await Payment.findOneAndUpdate(
       { orderId: order._id },
       {
         paymentStatus: "completed",
         transactionId: razorpay_payment_id,
-      }
+      },
+      { new: true }
     );
 
-    // Update Order
-    order.paymentStatus = "paid";
-    order.orderStatus = "confirmed";
-    await order.save();
-
     // 5. Finalize inventory: Deduct actual stock and clear reservation
-    for (const item of order.items) {
-      await Inventory.findOneAndUpdate(
-        { productId: item.productId },
-        {
-          $inc: {
-            quantity: -item.quantity,
-            reservedQuantity: -item.quantity,
-          },
-        }
-      );
-    }
+    await finalizeReservedStock(order.items);
 
     // 6. Clear items from User's Cart
     const purchasedProductIds = order.items.map((i) => i.productId.toString());
+    const clearCartFilter =
+      order.customerType === "business"
+        ? { userId, customerType: "business" }
+        : { userId, customerType: { $ne: "business" } };
     await Cart.findOneAndUpdate(
-      { userId },
+      clearCartFilter,
       {
         $pull: {
           items: {
             productId: { $in: purchasedProductIds },
           },
         },
+        ...(order.freeSticker?.stickerId ? { $set: { freeSticker: null } } : {}),
       }
     );
 
@@ -489,7 +580,30 @@ export async function verifyPayment(req, res) {
       },
     });
 
-    // 9. Send Meta WhatsApp order confirmation to customer
+    // 9. Record payment webhook event in database
+    await recordPaymentWebhookEvent({
+      event: "payment.captured",
+      razorpayOrderId: razorpay_order_id,
+      razorpayPaymentId: razorpay_payment_id,
+      orderId: order._id,
+      userId,
+      amount: order.grandTotal,
+      currency: "INR",
+      method: updatedPayment?.paymentMethod || "razorpay",
+      status: "captured",
+      signatureVerified: Boolean(secret && razorpay_signature),
+      processed: true,
+      processingNote: `Payment verified and recorded for order #${order.orderNumber}`,
+      payload: {
+        source: "verifyPayment",
+        razorpay_order_id,
+        razorpay_payment_id,
+        orderNumber: order.orderNumber,
+        grandTotal: order.grandTotal,
+      },
+    });
+
+    // 10. Send Meta WhatsApp order confirmation to customer
     await sendCustomerOrderStatusWhatsApp({
       customerPhone: order.shippingAddress.phone,
       customerName: order.shippingAddress.name,
@@ -530,18 +644,8 @@ export async function cancelPayment(req, res) {
       return res.status(404).json({ success: false, error: "Pending order not found" });
     }
 
-    // Release reserved inventory
-    for (const item of order.items) {
-      await Inventory.findOneAndUpdate(
-        { productId: item.productId },
-        {
-          $inc: {
-            reservedQuantity: -item.quantity,
-            availableQuantity: item.quantity,
-          },
-        }
-      );
-    }
+    // Release reserved inventory & stock
+    await releaseReservedStock(order.items);
 
     order.orderStatus = "cancelled";
     order.paymentStatus = "failed";

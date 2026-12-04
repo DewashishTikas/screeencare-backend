@@ -5,8 +5,19 @@ const inventorySchema = new Schema(
     productId: {
       type: Schema.Types.ObjectId,
       ref: "Product",
-      required: [true, "Product reference is required"],
       unique: true,
+      sparse: true,
+      index: true,
+    },
+    offerId: {
+      type: Schema.Types.ObjectId,
+      ref: "Offer",
+      default: null,
+      index: true,
+    },
+    stickerId: {
+      type: Schema.Types.ObjectId,
+      default: null,
       index: true,
     },
     quantity: {
@@ -45,15 +56,14 @@ const inventorySchema = new Schema(
 );
 
 // Auto-derive availableQuantity before saving
-inventorySchema.pre("save", function (next) {
+inventorySchema.pre("save", function () {
   this.availableQuantity = Math.max(0, (this.quantity || 0) - (this.reservedQuantity || 0));
-  next();
 });
 
 // Auto-derive availableQuantity on findOneAndUpdate
-inventorySchema.pre("findOneAndUpdate", function (next) {
+inventorySchema.pre("findOneAndUpdate", function () {
   const update = this.getUpdate();
-  if (!update) return next();
+  if (!update) return;
 
   const quantity = update.quantity ?? update.$set?.quantity;
   const reservedQuantity = update.reservedQuantity ?? update.$set?.reservedQuantity;
@@ -66,7 +76,6 @@ inventorySchema.pre("findOneAndUpdate", function (next) {
       update.availableQuantity = available;
     }
   }
-  next();
 });
 
 // Virtual for real-time calculation

@@ -88,6 +88,19 @@ const orderSchema = new Schema(
         message: "Order must contain at least one item",
       },
     },
+    freeSticker: {
+      offerId: { type: Schema.Types.ObjectId, ref: "Offer", default: null },
+      stickerId: { type: Schema.Types.ObjectId, default: null },
+      name: { type: String, default: "" },
+      sku: { type: String, default: "" },
+      image: { type: String, default: "" },
+      quantity: {
+        type: Number,
+        default: 1,
+        min: [1, "Sticker quantity must be 1"],
+        max: [1, "Only 1 free sticker is allowed per order"],
+      },
+    },
     shippingAddress: {
       type: orderAddressSnapshotSchema,
       required: [true, "Shipping address snapshot is required"],
