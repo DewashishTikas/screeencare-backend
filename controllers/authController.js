@@ -235,7 +235,7 @@ export const googleCallbackLoginController = async (req, res) => {
         const user = await findUserUsingEmail(credential.email)
         if (user && user.provider === "default") {
 
-            return res.redirect(`${process.env.FRONTEND_URL}/auth/login?task=passfail`)
+            return res.redirect(`${process.env.FRONTEND_URL[0]}/auth/login?task=passfail`)
         }
 
         if (user) {
@@ -254,7 +254,7 @@ export const googleCallbackLoginController = async (req, res) => {
                     sameSite:"none"
                 })
             }
-            return res.redirect(`${process.env.FRONTEND_URL}/auth/login?task=success`)
+            return res.redirect(`${process.env.FRONTEND_URL[0]}/auth/login?task=success`)
         }
         else {
             const userId = new mongoose.Types.ObjectId()
@@ -274,13 +274,13 @@ export const googleCallbackLoginController = async (req, res) => {
                 sameSite: "none",
                 secure: true
             })
-            res.redirect(`${process.env.FRONTEND_URL}/auth/login?task=success`)
+            res.redirect(`${process.env.FRONTEND_URL[0]}/auth/login?task=success`)
         }
     } catch (err) {
         if (dbSession.inTransaction()) {
             dbSession.abortTransaction()
         }
         console.log(err);
-        res.redirect(`${process.env.FRONTEND_URL}/auth/login?task=fail`)
+        res.redirect(`${process.env.FRONTEND_URL[0]}/auth/login?task=fail`)
     }
 }
