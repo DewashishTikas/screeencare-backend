@@ -26,7 +26,7 @@ app.use(
     },
   })
 )
-const whiteList = [process.env.FRONTEND_URL, "http://localhost:5173"]
+const whiteList = [...process.env.FRONTEND_URL, "http://localhost:5173"]
 app.use(cors({
   origin: function (origin, callback) {
     console.log(origin,whiteList);
