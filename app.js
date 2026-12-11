@@ -29,7 +29,6 @@ app.use(
 const whiteList = [...JSON.parse(process.env.FRONTEND_URL.replace(/'/g, '"')), "http://localhost:5173"]
 app.use(cors({
   origin: function (origin, callback) {
-    console.log(origin,whiteList);
     if (!origin) return callback(null, true);
 
     if (whiteList.includes(origin)) {
