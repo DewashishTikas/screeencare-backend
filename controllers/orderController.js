@@ -4,6 +4,7 @@ import OrderStatusHistory from "../models/orderStatusHistoryModel.js";
 import Delivery from "../models/deliveryModel.js";
 import BusinessProfile from "../models/businessProfileModel.js";
 import OrderRating from "../models/orderRatingModel.js";
+import ProductReview from "../models/productReviewModel.js";
 import Product from "../models/productModel.js";
 import Cart from "../models/cartModel.js";
 import {
@@ -412,7 +413,6 @@ export async function submitOrderRating(req, res) {
       return res.status(404).json({ success: false, error: "Order not found" });
     }
 
-    const existing = await OrderRating.findOne({ orderId: order._id });
     const saved = await OrderRating.findOneAndUpdate(
       { orderId: order._id },
       {
@@ -425,21 +425,29 @@ export async function submitOrderRating(req, res) {
       { upsert: true, new: true }
     );
 
-    // Update Product.rating only on first rating submission for this order
-    if (!existing && Array.isArray(order.items)) {
+    // Sync ProductReview & Product.rating for every product in this order
+    if (Array.isArray(order.items)) {
+      const seenProductIds = new Set();
       for (const item of order.items) {
         if (!item.productId || !mongoose.isValidObjectId(item.productId)) continue;
-        const prod = await Product.findById(item.productId);
-        if (!prod) continue;
-        const prevCount = prod.rating?.count || 0;
-        const prevAvg = prod.rating?.average ?? 4.8;
-        const nextCount = prevCount + 1;
-        const nextAvg =
-          prevCount === 0
-            ? Math.round(score * 10) / 10
-            : Math.round(((prevAvg * prevCount + score) / nextCount) * 10) / 10;
-        prod.rating = { average: nextAvg, count: nextCount };
-        await prod.save();
+        const pidStr = item.productId.toString();
+        if (seenProductIds.has(pidStr)) continue;
+        seenProductIds.add(pidStr);
+
+        await ProductReview.findOneAndUpdate(
+          { productId: item.productId, userId },
+          {
+            $set: {
+              rating: Math.round(score),
+              review: feedback,
+              orderId: order._id,
+              isVerifiedPurchase: true,
+              isApproved: true,
+            },
+          },
+          { upsert: true, new: true, setDefaultsOnInsert: true }
+        );
+        await ProductReview.recalculateProductRating(item.productId);
       }
     }
 

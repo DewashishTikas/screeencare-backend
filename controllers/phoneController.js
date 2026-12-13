@@ -4,6 +4,9 @@ import PhoneBrand from "../models/phoneBrandModel.js";
 import Category from "../models/categoryModel.js";
 import Product from "../models/productModel.js";
 import Inventory from "../models/inventoryModel.js";
+import Order from "../models/orderModel.js";
+import OrderRating from "../models/orderRatingModel.js";
+import ProductReview from "../models/productReviewModel.js";
 
 /**
  * Helper to resolve or initialize Inventory model for accessories
@@ -519,5 +522,195 @@ export async function rateProduct(req, res) {
   } catch (error) {
     console.error("Error in rateProduct:", error);
     return res.status(500).json({ success: false, error: "Failed to submit rating" });
+  }
+}
+
+/**
+ * GET /phones/products/:productId/reviews
+ * Fetch product details, rating breakdown, and approved customer reviews
+ */
+export async function getProductReviews(req, res) {
+  try {
+    const { productId } = req.params;
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 20));
+
+    if (!mongoose.isValidObjectId(productId)) {
+      return res.status(400).json({ success: false, error: "Invalid productId" });
+    }
+
+    const product = await Product.findById(productId)
+      .populate("categoryId", "name")
+      .populate({
+        path: "phoneModelId",
+        select: "name brandId",
+        populate: { path: "brandId", select: "name" },
+      })
+      .lean();
+
+    if (!product) {
+      return res.status(404).json({ success: false, error: "Product not found" });
+    }
+
+    const objectId = new mongoose.Types.ObjectId(productId);
+    const [productReviews, ordersWithProduct] = await Promise.all([
+      ProductReview.find({ productId: objectId, isApproved: true })
+        .populate("userId", "name picture")
+        .sort({ createdAt: -1 })
+        .lean(),
+      Order.find({ "items.productId": objectId }).select("_id").lean(),
+    ]);
+
+    const orderIds = ordersWithProduct.map((o) => o._id);
+    const orderRatings =
+      orderIds.length > 0
+        ? await OrderRating.find({ orderId: { $in: orderIds } })
+            .populate("userId", "name picture")
+            .sort({ createdAt: -1 })
+            .lean()
+        : [];
+
+    const reviewedUserIds = new Set(
+      productReviews.map((r) => String(r.userId?._id || r.userId || "")).filter(Boolean)
+    );
+
+    const legacyReviews = [];
+    for (const or of orderRatings) {
+      const uid = String(or.userId?._id || or.userId || "");
+      if (uid && reviewedUserIds.has(uid)) continue;
+      if (uid) reviewedUserIds.add(uid);
+      legacyReviews.push({
+        _id: or._id,
+        productId: objectId,
+        userId: or.userId,
+        orderId: or.orderId,
+        rating: or.rating,
+        title: "",
+        review: or.feedback || "",
+        isVerifiedPurchase: true,
+        isApproved: true,
+        createdAt: or.createdAt,
+      });
+    }
+
+    const allReviews = [...productReviews, ...legacyReviews].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+
+    const totalReviews = allReviews.length;
+    const ratingBreakdown = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+    let ratingSum = 0;
+    for (const rev of allReviews) {
+      const star = Math.round(Number(rev.rating));
+      if (star >= 1 && star <= 5) {
+        ratingBreakdown[star] += 1;
+        ratingSum += star;
+      }
+    }
+
+    const paginatedReviews = allReviews.slice((page - 1) * limit, page * limit);
+    const computedRating =
+      totalReviews > 0
+        ? { average: Math.round((ratingSum / totalReviews) * 10) / 10, count: totalReviews }
+        : product.rating || { average: 4.8, count: 0 };
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        product: {
+          _id: product._id,
+          name: product.name,
+          sku: product.sku,
+          price: product.price,
+          image: product.image || "",
+          description: product.description || "",
+          finish: product.finish || null,
+          theme: product.theme || null,
+          rating: computedRating,
+          category: product.categoryId ? { name: product.categoryId.name } : null,
+          phoneModel: product.phoneModelId
+            ? {
+                name: product.phoneModelId.name,
+                brand: product.phoneModelId.brandId?.name || "",
+              }
+            : null,
+        },
+        ratingBreakdown,
+        reviews: paginatedReviews,
+        pagination: {
+          total: totalReviews,
+          page,
+          limit,
+          totalPages: Math.max(1, Math.ceil(totalReviews / limit)),
+        },
+      },
+    });
+  } catch (error) {
+    console.error("Error in getProductReviews:", error);
+    return res.status(500).json({ success: false, error: "Failed to load product reviews" });
+  }
+}
+
+/**
+ * POST /phones/products/:productId/reviews
+ * Create or update the signed-in user's review for a product and recalculate product rating
+ */
+export async function submitProductReview(req, res) {
+  try {
+    const { productId } = req.params;
+    const userId = req.user._id;
+    const score = Number(req.body?.rating);
+    const title = typeof req.body?.title === "string" ? req.body.title.trim().slice(0, 120) : "";
+    const review = typeof req.body?.review === "string" ? req.body.review.trim().slice(0, 2000) : "";
+
+    if (!mongoose.isValidObjectId(productId)) {
+      return res.status(400).json({ success: false, error: "Invalid productId" });
+    }
+    if (!Number.isFinite(score) || score < 1 || score > 5) {
+      return res.status(400).json({ success: false, error: "Rating must be between 1 and 5" });
+    }
+
+    const product = await Product.findById(productId).select("_id").lean();
+    if (!product) {
+      return res.status(404).json({ success: false, error: "Product not found" });
+    }
+
+    const verifiedOrder = await Order.findOne({
+      userId,
+      "items.productId": product._id,
+      $or: [{ paymentStatus: "paid" }, { orderStatus: "delivered" }],
+    })
+      .select("_id")
+      .lean();
+
+    const savedReview = await ProductReview.findOneAndUpdate(
+      { productId: product._id, userId },
+      {
+        $set: {
+          rating: Math.round(score),
+          title,
+          review,
+          orderId: verifiedOrder?._id || null,
+          isVerifiedPurchase: Boolean(verifiedOrder),
+          isApproved: true,
+        },
+      },
+      { new: true, upsert: true, setDefaultsOnInsert: true, runValidators: true }
+    ).populate("userId", "name picture");
+
+    await ProductReview.recalculateProductRating(product._id);
+    const updatedProduct = await Product.findById(product._id).select("rating").lean();
+
+    return res.status(201).json({
+      success: true,
+      message: "Your review has been saved!",
+      data: {
+        review: savedReview,
+        rating: updatedProduct?.rating || { average: Math.round(score), count: 1 },
+      },
+    });
+  } catch (error) {
+    console.error("Error in submitProductReview:", error);
+    return res.status(500).json({ success: false, error: "Failed to submit review" });
   }
 }

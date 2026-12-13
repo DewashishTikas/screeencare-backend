@@ -7,6 +7,8 @@ import {
   getFlipCoversForPhone,
   getAccessoriesForPhone,
   rateProduct,
+  getProductReviews,
+  submitProductReview,
 } from "../controllers/phoneController.js";
 import { validateUser } from "../middleware/validateUser.js";
 import {
@@ -37,5 +39,11 @@ router.get("/:phoneId/accessories", validatePhoneId, validateCategoryQuery, getA
 
 // POST /phones/products/:productId/rating - Submit a 1-5 star rating for a product
 router.post("/products/:productId/rating", validateUser, rateProduct);
+
+// GET /phones/products/:productId/reviews - Get product reviews and rating breakdown
+router.get("/products/:productId/reviews", getProductReviews);
+
+// POST /phones/products/:productId/reviews - Create or update a product review
+router.post("/products/:productId/reviews", validateUser, submitProductReview);
 
 export default router;

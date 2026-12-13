@@ -161,6 +161,7 @@ const offerSchema = new Schema(
 );
 
 offerSchema.index({ isActive: 1, validFrom: 1, validUntil: 1 });
+offerSchema.index({ isActive: 1, status: 1, createdAt: -1 });
 
 const Offer = model("Offer", offerSchema);
 

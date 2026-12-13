@@ -43,14 +43,27 @@ async function attachInventoryToStickers(stickers = []) {
   });
 }
 
+const SESSION_CACHE_TTL_MS = 30000;
+const sessionUserCache = new Map();
+
 async function getOptionalUserId(req) {
   try {
     const rawSid = req.signedCookies?.sid;
     if (!rawSid) return null;
+    const nowMs = Date.now();
+    const cached = sessionUserCache.get(rawSid);
+    if (cached && cached.expiresAt > nowMs) {
+      return cached.userId;
+    }
     const sid = Buffer.from(rawSid, "base64url").toString();
     if (!sid) return null;
     const session = await Session.findById(sid).select("userId").lean();
-    return session?.userId || null;
+    const userId = session?.userId || null;
+    if (sessionUserCache.size > 500) {
+      sessionUserCache.clear();
+    }
+    sessionUserCache.set(rawSid, { userId, expiresAt: nowMs + SESSION_CACHE_TTL_MS });
+    return userId;
   } catch {
     return null;
   }
@@ -106,8 +119,8 @@ export async function orderHasQualifyingProduct(orderItems = []) {
   );
 }
 
-// Short-TTL in-memory cache for /offers/active to avoid repeated DB round-trips
-const ACTIVE_OFFER_CACHE_TTL_MS = 5000;
+// In-memory cache for /offers/active to avoid repeated DB round-trips
+const ACTIVE_OFFER_CACHE_TTL_MS = 60000;
 let activeOfferCache = { expiresAt: 0, value: undefined };
 
 export function invalidateActiveOfferCache() {
@@ -219,25 +232,13 @@ export async function checkTopTenOfferEligibility(product) {
  */
 export async function getActiveOffer(req, res) {
   try {
-    const hasSid = Boolean(req.signedCookies?.sid);
-    const [offer, userId] = await Promise.all([
-      getCachedActiveOfferSummary(),
-      hasSid ? getOptionalUserId(req) : Promise.resolve(null),
-    ]);
+    const offer = await getCachedActiveOfferSummary();
 
     if (!offer) {
       return res.status(200).json({
         success: true,
         isOfferOn: false,
-        data: null,
-      });
-    }
-
-    if (userAlreadyRedeemedOffer(offer, userId)) {
-      return res.status(200).json({
-        success: true,
-        isOfferOn: false,
-        alreadyRedeemed: true,
+        isOfferAlive: false,
         data: null,
       });
     }
@@ -250,6 +251,21 @@ export async function getActiveOffer(req, res) {
       return res.status(200).json({
         success: true,
         isOfferOn: false,
+        isOfferAlive: false,
+        data: null,
+      });
+    }
+
+    const hasRedeemedList = Array.isArray(offer.redeemedByUsers) && offer.redeemedByUsers.length > 0;
+    const userId =
+      hasRedeemedList && req.signedCookies?.sid ? await getOptionalUserId(req) : null;
+
+    if (userAlreadyRedeemedOffer(offer, userId)) {
+      return res.status(200).json({
+        success: true,
+        isOfferOn: false,
+        isOfferAlive: true,
+        alreadyRedeemed: true,
         data: null,
       });
     }
@@ -257,6 +273,7 @@ export async function getActiveOffer(req, res) {
     return res.status(200).json({
       success: true,
       isOfferOn: true,
+      isOfferAlive: true,
       data: {
         _id: offer._id,
         title: offer.title,
@@ -275,6 +292,7 @@ export async function getActiveOffer(req, res) {
     return res.status(500).json({
       success: false,
       isOfferOn: false,
+      isOfferAlive: false,
       error: "Failed to check active offer",
     });
   }
@@ -895,6 +913,8 @@ export async function updateOfferStickers(req, res) {
     if (!offer) {
       return res.status(404).json({ success: false, error: "Offer not found" });
     }
+
+    invalidateActiveOfferCache();
 
     return res.status(200).json({
       success: true,

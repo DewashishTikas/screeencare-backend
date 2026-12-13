@@ -14,6 +14,7 @@ import Payment from "./paymentModel.js";
 import Delivery from "./deliveryModel.js";
 import Notification from "./notificationModel.js";
 import Offer from "./offerModel.js";
+import ProductReview from "./productReviewModel.js";
 
 export {
   User,
@@ -32,4 +33,5 @@ export {
   Delivery,
   Notification,
   Offer,
+  ProductReview,
 };
