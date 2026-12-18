@@ -12,6 +12,27 @@ import Address from "../models/addressModel.js";
 import OrderRating from "../models/orderRatingModel.js";
 import TechnicianRating from "../models/technicianRatingModel.js";
 import TechnicianApplication from "../models/technicianApplicationModel.js";
+import Payment from "../models/paymentModel.js";
+
+/**
+ * Exclude orders whose online (Razorpay) payment is not yet completed.
+ * COD orders are created with orderStatus: "confirmed" and have no razorpay Payment.
+ */
+async function getAdminVisibleOrderFilter() {
+  const unpaidRazorpayOrderIds = await Payment.distinct("orderId", {
+    paymentMethod: "razorpay",
+    paymentStatus: { $ne: "paid" },
+  });
+
+  const hideConditions = [{ orderStatus: "placed", paymentStatus: { $ne: "paid" } }];
+  if (unpaidRazorpayOrderIds.length > 0) {
+    hideConditions.push({
+      _id: { $in: unpaidRazorpayOrderIds },
+      paymentStatus: { $ne: "paid" },
+    });
+  }
+  return { $nor: hideConditions };
+}
 
 /**
  * -------------------------------------------------------------
@@ -33,6 +54,8 @@ export async function getAdminOverview(req, res) {
     const sevenDaysAgo = new Date(startOfToday);
     sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
 
+    const visibleOrderFilter = await getAdminVisibleOrderFilter();
+
     const [
       todayBookings,
       yesterdayBookings,
@@ -44,14 +67,19 @@ export async function getAdminOverview(req, res) {
       last7DaysOrders,
       recentOrders,
     ] = await Promise.all([
-      Order.countDocuments({ createdAt: { $gte: startOfToday } }),
-      Order.countDocuments({ createdAt: { $gte: startOfYesterday, $lt: startOfToday } }),
-      Order.countDocuments(),
+      Order.countDocuments({ ...visibleOrderFilter, createdAt: { $gte: startOfToday } }),
       Order.countDocuments({
+        ...visibleOrderFilter,
+        createdAt: { $gte: startOfYesterday, $lt: startOfToday },
+      }),
+      Order.countDocuments(visibleOrderFilter),
+      Order.countDocuments({
+        ...visibleOrderFilter,
         deliveryStatus: "pending",
         orderStatus: { $nin: ["cancelled", "delivered"] },
       }),
       Order.find({
+        ...visibleOrderFilter,
         createdAt: { $gte: startOfMonth },
         orderStatus: { $ne: "cancelled" },
       })
@@ -59,10 +87,10 @@ export async function getAdminOverview(req, res) {
         .lean(),
       User.countDocuments({ role: "technician" }),
       Inventory.find().select("quantity availableQuantity lowStockThreshold").lean(),
-      Order.find({ createdAt: { $gte: sevenDaysAgo } })
+      Order.find({ ...visibleOrderFilter, createdAt: { $gte: sevenDaysAgo } })
         .select("createdAt")
         .lean(),
-      Order.find()
+      Order.find(visibleOrderFilter)
         .populate("userId", "name email phone")
         .populate("assignedDeliveryPartnerId", "name email role")
         .sort({ createdAt: -1 })
@@ -882,7 +910,8 @@ export async function getAdminAddresses(req, res) {
 export async function getAdminOrders(req, res) {
   try {
     const { status, deliveryStatus, customerType, search, page = 1, limit = 30 } = req.query;
-    const query = {};
+    const visibleOrderFilter = await getAdminVisibleOrderFilter();
+    const query = { ...visibleOrderFilter };
 
     if (status) query.orderStatus = status;
     if (deliveryStatus) query.deliveryStatus = deliveryStatus;
