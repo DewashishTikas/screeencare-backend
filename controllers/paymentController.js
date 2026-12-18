@@ -648,6 +648,24 @@ export async function cancelPayment(req, res) {
 
     const order = await Order.findOne({ _id: orderId, userId, paymentStatus: "pending" });
     if (!order) {
+      const existingOrder = await Order.findOne({ _id: orderId, userId })
+        .select("orderNumber paymentStatus orderStatus")
+        .lean();
+      if (
+        existingOrder &&
+        (existingOrder.paymentStatus === "paid" || existingOrder.paymentStatus === "completed")
+      ) {
+        return res.status(200).json({
+          success: true,
+          alreadyPaid: true,
+          message: "Payment already completed",
+          data: {
+            orderNumber: existingOrder.orderNumber,
+            paymentStatus: existingOrder.paymentStatus,
+            orderStatus: existingOrder.orderStatus,
+          },
+        });
+      }
       return res.status(404).json({ success: false, error: "Pending order not found" });
     }
 
