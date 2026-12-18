@@ -335,6 +335,7 @@ export async function createPaymentOrder(req, res) {
       amount: grandTotal,
       paymentMethod: "razorpay",
       paymentStatus: "pending",
+      razorpayOrderId: razorpayOrder.id,
       transactionId: razorpayOrder.id,
     });
     await payment.save();
@@ -409,13 +410,23 @@ export async function verifyPayment(req, res) {
     }
 
     // 1. Locate Order
-    const query = orderId
-      ? { _id: orderId, userId }
-      : { orderNumber: { $exists: true } };
-
-    let order = await Order.findOne(query);
-    if (!order && razorpay_order_id) {
-      const paymentDoc = await Payment.findOne({ transactionId: razorpay_order_id, userId });
+    let order = null;
+    if (orderId) {
+      if (mongoose.isValidObjectId(orderId)) {
+        order = await Order.findOne({ _id: orderId, userId });
+      } else {
+        order = await Order.findOne({ orderNumber: String(orderId).trim(), userId });
+      }
+    }
+    if (!order && (razorpay_order_id || razorpay_payment_id)) {
+      const txCandidates = [razorpay_order_id, razorpay_payment_id].filter(Boolean);
+      const paymentDoc = await Payment.findOne({
+        userId,
+        $or: [
+          ...(razorpay_order_id ? [{ razorpayOrderId: razorpay_order_id }] : []),
+          { transactionId: { $in: txCandidates } },
+        ],
+      });
       if (paymentDoc) {
         order = await Order.findById(paymentDoc.orderId);
       }
@@ -524,7 +535,8 @@ export async function verifyPayment(req, res) {
     const updatedPayment = await Payment.findOneAndUpdate(
       { orderId: order._id },
       {
-        paymentStatus: "completed",
+        paymentStatus: "paid",
+        razorpayOrderId: razorpay_order_id,
         transactionId: razorpay_payment_id,
       },
       { new: true }

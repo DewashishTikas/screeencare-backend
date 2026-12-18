@@ -28,8 +28,14 @@ const paymentSchema = new Schema(
     },
     paymentStatus: {
       type: String,
-      enum: ["pending", "completed", "failed", "refunded"],
+      enum: ["pending", "paid", "completed", "failed", "refunded"],
       default: "pending",
+      index: true,
+    },
+    razorpayOrderId: {
+      type: String,
+      default: null,
+      trim: true,
       index: true,
     },
     transactionId: {

@@ -121,11 +121,14 @@ export async function handleRazorpayWebhook(req, res) {
 
     // Locate related Payment and Order
     let paymentDoc = null;
-    if (razorpayOrderId) {
-      paymentDoc = await Payment.findOne({ transactionId: razorpayOrderId });
-    }
-    if (!paymentDoc && razorpayPaymentId) {
-      paymentDoc = await Payment.findOne({ transactionId: razorpayPaymentId });
+    const txCandidates = [razorpayOrderId, razorpayPaymentId].filter(Boolean);
+    if (txCandidates.length > 0) {
+      paymentDoc = await Payment.findOne({
+        $or: [
+          ...(razorpayOrderId ? [{ razorpayOrderId }] : []),
+          { transactionId: { $in: txCandidates } },
+        ],
+      });
     }
 
     let order = null;
@@ -147,7 +150,10 @@ export async function handleRazorpayWebhook(req, res) {
       if (claimedOrder) {
         order = claimedOrder;
         if (paymentDoc) {
-          paymentDoc.paymentStatus = "completed";
+          paymentDoc.paymentStatus = "paid";
+          if (razorpayOrderId && !paymentDoc.razorpayOrderId) {
+            paymentDoc.razorpayOrderId = razorpayOrderId;
+          }
           if (razorpayPaymentId) paymentDoc.transactionId = razorpayPaymentId;
           if (method && ["cod", "razorpay", "stripe", "upi", "card", "netbanking", "wallet"].includes(method)) {
             paymentDoc.paymentMethod = method;
@@ -194,6 +200,14 @@ export async function handleRazorpayWebhook(req, res) {
 
         processingNote = `Order #${order.orderNumber} confirmed via ${event}`;
       } else {
+        if (paymentDoc && paymentDoc.paymentStatus !== "paid") {
+          paymentDoc.paymentStatus = "paid";
+          if (razorpayOrderId && !paymentDoc.razorpayOrderId) {
+            paymentDoc.razorpayOrderId = razorpayOrderId;
+          }
+          if (razorpayPaymentId) paymentDoc.transactionId = razorpayPaymentId;
+          await paymentDoc.save();
+        }
         processingNote = `Order #${order.orderNumber} already confirmed; webhook logged`;
       }
     } else if (event === "payment.failed" && order && order.paymentStatus === "pending") {
