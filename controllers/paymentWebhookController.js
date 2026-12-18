@@ -136,7 +136,7 @@ export async function handleRazorpayWebhook(req, res) {
     }
 
     let processingNote = "Webhook received and stored";
-
+    console.log('Webhook working');
     if ((event === "payment.captured" || event === "order.paid") && order) {
       const claimedOrder = await Order.findOneAndUpdate(
         { _id: order._id, paymentStatus: { $nin: ["paid", "completed"] } },

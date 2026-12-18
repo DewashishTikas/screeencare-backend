@@ -14,7 +14,5 @@ router.post("/whatsapp", handleMetaWebhook);
 // Razorpay Payment Webhook endpoint
 router.post("/razorpay-webhook#347893897", handleRazorpayWebhook);
 
-// Razorpay Payment Webhook endpoint
-router.post("/razorpay", handleRazorpayWebhook);
 
 export default router;
