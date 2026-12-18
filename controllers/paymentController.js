@@ -307,7 +307,7 @@ export async function createPaymentOrder(req, res) {
           }
         : undefined,
       paymentStatus: "pending",
-      orderStatus: "placed",
+      orderStatus: "pending",
       deliveryStatus: "pending",
     });
 
@@ -342,9 +342,9 @@ export async function createPaymentOrder(req, res) {
     // 10. Log status history
     await OrderStatusHistory.create({
       orderId: order._id,
-      status: "placed",
+      status: "pending",
       changedBy: userId,
-      notes: `Order created. Razorpay Order ID: ${razorpayOrder.id}. Customer Type: ${order.customerType}`,
+      notes: `Payment initiated. Razorpay Order ID: ${razorpayOrder.id}. Customer Type: ${order.customerType}`,
     });
 
     return res.status(201).json({

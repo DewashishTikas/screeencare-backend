@@ -121,7 +121,7 @@ export async function releaseStalePendingReservations({ userId, maxAgeMs = 15 * 
     if (!claimedPayment) continue;
 
     const cancelledOrder = await Order.findOneAndUpdate(
-      { _id: p.orderId, paymentStatus: "pending", orderStatus: "placed" },
+      { _id: p.orderId, paymentStatus: "pending", orderStatus: { $in: ["pending", "placed"] } },
       { $set: { orderStatus: "cancelled", paymentStatus: "failed" } },
       { new: true }
     );

@@ -143,6 +143,7 @@ const orderSchema = new Schema(
     orderStatus: {
       type: String,
       enum: [
+        "pending",
         "placed",
         "confirmed",
         "processing",

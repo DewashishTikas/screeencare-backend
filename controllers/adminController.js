@@ -20,7 +20,7 @@ import Payment from "../models/paymentModel.js";
 async function getAdminVisibleOrderFilter() {
   return {
     paymentStatus: { $ne: "pending" },
-    $nor: [{ orderStatus: "placed", paymentStatus: { $ne: "paid" } }],
+    $nor: [{ orderStatus: { $in: ["pending", "placed"] }, paymentStatus: { $ne: "paid" } }],
   };
 }
 
