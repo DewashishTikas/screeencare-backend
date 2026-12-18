@@ -9,6 +9,9 @@ import PhoneBrand from "../models/phoneBrandModel.js";
 import PhoneModel from "../models/phoneModelModel.js";
 import Category from "../models/categoryModel.js";
 import Address from "../models/addressModel.js";
+import OrderRating from "../models/orderRatingModel.js";
+import TechnicianRating from "../models/technicianRatingModel.js";
+import TechnicianApplication from "../models/technicianApplicationModel.js";
 
 /**
  * -------------------------------------------------------------
@@ -250,10 +253,21 @@ export async function getAllTechnicians(req, res) {
 
     const technicianIds = technicians.map((t) => t._id);
 
-    // Compute active vs completed tasks per technician
-    const orders = await Order.find({
-      assignedDeliveryPartnerId: { $in: technicianIds },
-    }).select("assignedDeliveryPartnerId orderStatus deliveryStatus");
+    // Compute active vs completed tasks and ratings per technician
+    const [orders, techRatings] = await Promise.all([
+      Order.find({
+        assignedDeliveryPartnerId: { $in: technicianIds },
+      }).select("assignedDeliveryPartnerId orderStatus deliveryStatus"),
+      TechnicianRating.find({ technicianId: { $in: technicianIds } }).lean(),
+    ]);
+
+    const ratingMap = new Map();
+    for (const tr of techRatings) {
+      ratingMap.set(tr.technicianId.toString(), {
+        average: tr.averageRating ?? 0,
+        count: tr.ratingCount ?? 0,
+      });
+    }
 
     const statsMap = new Map();
     technicianIds.forEach((id) => {
@@ -276,6 +290,7 @@ export async function getAllTechnicians(req, res) {
     const enrichedTechnicians = technicians.map((tech) => ({
       ...tech,
       stats: statsMap.get(tech._id.toString()) || { activeTasks: 0, completedTasks: 0, totalAssigned: 0 },
+      rating: ratingMap.get(tech._id.toString()) || { average: 0, count: 0 },
     }));
 
     return res.status(200).json({
@@ -363,6 +378,15 @@ export async function updateUserRole(req, res) {
 
     if (!user) {
       return res.status(404).json({ success: false, error: "User not found" });
+    }
+
+    if (role === "user") {
+      await TechnicianApplication.deleteMany({
+        $or: [
+          { createdTechnicianId: user._id },
+          ...(user.email ? [{ email: user.email.toLowerCase() }] : []),
+        ],
+      });
     }
 
     return res.status(200).json({
@@ -864,12 +888,27 @@ export async function getAdminOrders(req, res) {
     if (deliveryStatus) query.deliveryStatus = deliveryStatus;
     if (customerType) query.customerType = customerType;
     if (search && search.trim()) {
-      const rx = { $regex: search.trim(), $options: "i" };
+      const escaped = search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const rx = { $regex: escaped, $options: "i" };
+      const matchedUsers = await User.find({
+        $or: [{ name: rx }, { email: rx }, { phone: rx }],
+      })
+        .select("_id")
+        .lean();
+      const matchedUserIds = matchedUsers.map((u) => u._id);
+
       query.$or = [
         { orderNumber: rx },
         { "shippingAddress.name": rx },
         { "shippingAddress.phone": rx },
         { "shippingAddress.city": rx },
+        { "shippingAddress.state": rx },
+        { "shippingAddress.pincode": rx },
+        { "shippingAddress.addressLine1": rx },
+        { "shippingAddress.addressLine2": rx },
+        { "billingAddress.city": rx },
+        { "billingAddress.state": rx },
+        ...(matchedUserIds.length > 0 ? [{ userId: { $in: matchedUserIds } }] : []),
       ];
     }
 

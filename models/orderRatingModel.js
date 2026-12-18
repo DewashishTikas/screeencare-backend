@@ -32,6 +32,18 @@ const orderRatingSchema = new Schema(
       default: "",
       trim: true,
     },
+    technicianId: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+      index: true,
+    },
+    technicianRating: {
+      type: Number,
+      min: 1,
+      max: 5,
+      default: null,
+    },
   },
   {
     timestamps: true,

@@ -5,6 +5,7 @@ import Delivery from "../models/deliveryModel.js";
 import BusinessProfile from "../models/businessProfileModel.js";
 import OrderRating from "../models/orderRatingModel.js";
 import ProductReview from "../models/productReviewModel.js";
+import TechnicianRating from "../models/technicianRatingModel.js";
 import Product from "../models/productModel.js";
 import Cart from "../models/cartModel.js";
 import {
@@ -227,17 +228,31 @@ export async function getOrderDetails(req, res) {
       return res.status(404).json({ success: false, error: "Order not found" });
     }
 
-    const [history, delivery] = await Promise.all([
+    const [history, delivery, techRatingDoc] = await Promise.all([
       OrderStatusHistory.find({ orderId: order._id })
         .sort({ timestamp: 1 })
         .lean(),
       Delivery.findOne({ orderId: order._id }).lean(),
+      order.assignedDeliveryPartnerId?._id
+        ? TechnicianRating.findOne({ technicianId: order.assignedDeliveryPartnerId._id }).lean()
+        : Promise.resolve(null),
     ]);
+
+    const assignedPartner = order.assignedDeliveryPartnerId
+      ? {
+          ...order.assignedDeliveryPartnerId,
+          rating: {
+            average: techRatingDoc?.averageRating ?? 0,
+            count: techRatingDoc?.ratingCount ?? 0,
+          },
+        }
+      : null;
 
     return res.status(200).json({
       success: true,
       data: {
         ...order,
+        assignedDeliveryPartnerId: assignedPartner,
         timeline: history,
         delivery: delivery || null,
       },
@@ -369,12 +384,21 @@ export async function getOrderRating(req, res) {
     const userId = req.user._id;
     const { orderId } = req.params;
 
-    const order = await Order.findOne(buildOrderLookupQuery(orderId, userId)).lean();
+    const order = await Order.findOne(buildOrderLookupQuery(orderId, userId))
+      .populate("assignedDeliveryPartnerId", "name")
+      .lean();
     if (!order) {
       return res.status(404).json({ success: false, error: "Order not found" });
     }
 
-    const existingRating = await OrderRating.findOne({ orderId: order._id }).lean();
+    const [existingRating, techRatingDoc] = await Promise.all([
+      OrderRating.findOne({ orderId: order._id }).lean(),
+      order.assignedDeliveryPartnerId?._id
+        ? TechnicianRating.findOne({ technicianId: order.assignedDeliveryPartnerId._id }).lean()
+        : Promise.resolve(null),
+    ]);
+    const isCompleted =
+      order.orderStatus === "delivered" || order.deliveryStatus === "delivered";
 
     return res.status(200).json({
       success: true,
@@ -382,6 +406,18 @@ export async function getOrderRating(req, res) {
         orderId: order._id,
         orderNumber: order.orderNumber,
         orderStatus: order.orderStatus,
+        deliveryStatus: order.deliveryStatus,
+        isCompleted,
+        technician: order.assignedDeliveryPartnerId
+          ? {
+              _id: order.assignedDeliveryPartnerId._id,
+              name: order.assignedDeliveryPartnerId.name,
+              rating: {
+                average: techRatingDoc?.averageRating ?? 0,
+                count: techRatingDoc?.ratingCount ?? 0,
+              },
+            }
+          : null,
         items: order.items || [],
         grandTotal: order.grandTotal,
         existingRating: existingRating || null,
@@ -403,14 +439,32 @@ export async function submitOrderRating(req, res) {
     const { orderId } = req.params;
     const score = Number(req.body?.rating);
     const feedback = typeof req.body?.feedback === "string" ? req.body.feedback.trim() : "";
+    const rawTechRating = req.body?.technicianRating;
+    const hasTechRating =
+      rawTechRating !== undefined && rawTechRating !== null && rawTechRating !== "";
+    const techScore = hasTechRating ? Number(rawTechRating) : null;
 
     if (!Number.isFinite(score) || score < 1 || score > 5) {
       return res.status(400).json({ success: false, error: "Rating must be between 1 and 5" });
+    }
+    if (hasTechRating && (!Number.isFinite(techScore) || techScore < 1 || techScore > 5)) {
+      return res
+        .status(400)
+        .json({ success: false, error: "Technician rating must be between 1 and 5" });
     }
 
     const order = await Order.findOne(buildOrderLookupQuery(orderId, userId));
     if (!order) {
       return res.status(404).json({ success: false, error: "Order not found" });
+    }
+
+    const isCompleted =
+      order.orderStatus === "delivered" || order.deliveryStatus === "delivered";
+    if (hasTechRating && !isCompleted) {
+      return res.status(400).json({
+        success: false,
+        error: "Technician rating can only be submitted after the order is completed",
+      });
     }
 
     const saved = await OrderRating.findOneAndUpdate(
@@ -421,9 +475,19 @@ export async function submitOrderRating(req, res) {
         userId,
         rating: score,
         feedback,
+        ...(hasTechRating && order.assignedDeliveryPartnerId
+          ? {
+              technicianId: order.assignedDeliveryPartnerId,
+              technicianRating: Math.round(techScore),
+            }
+          : {}),
       },
       { upsert: true, new: true }
     );
+
+    if (hasTechRating && order.assignedDeliveryPartnerId) {
+      await TechnicianRating.recalculateForTechnician(order.assignedDeliveryPartnerId);
+    }
 
     // Sync ProductReview & Product.rating for every product in this order
     if (Array.isArray(order.items)) {

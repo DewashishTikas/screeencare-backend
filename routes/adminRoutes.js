@@ -28,6 +28,7 @@ import {
 import {
   getAdminTechnicianApplications,
   reviewTechnicianApplication,
+  deleteTechnicianApplication,
 } from "../controllers/technicianApplicationController.js";
 import { validateUser } from "../middleware/validateUser.js";
 import { authorizeRoles } from "../middleware/authorizeRoles.js";
@@ -48,6 +49,7 @@ router.get("/technicians", getAllTechnicians);
 router.post("/technicians", createTechnician);
 router.get("/technician-applications", getAdminTechnicianApplications);
 router.patch("/technician-applications/:applicationId/review", reviewTechnicianApplication);
+router.delete("/technician-applications/:applicationId", deleteTechnicianApplication);
 
 // Catalog endpoints
 router.get("/catalog/summary", getCatalogSummary);

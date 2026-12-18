@@ -197,3 +197,59 @@ export async function reviewTechnicianApplication(req, res) {
     });
   }
 }
+
+/**
+ * DELETE /admin/technician-applications/:applicationId
+ * Remove a technician application record
+ */
+export async function deleteTechnicianApplication(req, res) {
+  try {
+    const { applicationId } = req.params;
+    const deleted = await TechnicianApplication.findByIdAndDelete(applicationId).lean();
+    if (!deleted) {
+      return res.status(404).json({ success: false, error: "Application not found" });
+    }
+    return res.status(200).json({
+      success: true,
+      message: "Technician application removed",
+      data: { _id: deleted._id },
+    });
+  } catch (error) {
+    console.error("Error in deleteTechnicianApplication:", error);
+    return res.status(500).json({
+      success: false,
+      error: error.message || "Failed to remove technician application",
+    });
+  }
+}
+
+/**
+ * GET /technician-applications/my-latest
+ * Fetch the logged-in user's latest technician application from the database
+ */
+export async function getMyLatestTechnicianApplication(req, res) {
+  try {
+    const userId = req.user._id;
+    const email = req.user.email ? String(req.user.email).trim().toLowerCase() : "";
+    const phone = req.user.phone ? String(req.user.phone).trim() : "";
+
+    const orConditions = [{ createdTechnicianId: userId }];
+    if (email) orConditions.push({ email });
+    if (phone) orConditions.push({ phone });
+
+    const latest = await TechnicianApplication.findOne({ $or: orConditions })
+      .sort({ createdAt: -1 })
+      .lean();
+
+    return res.status(200).json({
+      success: true,
+      data: latest || null,
+    });
+  } catch (error) {
+    console.error("Error in getMyLatestTechnicianApplication:", error);
+    return res.status(500).json({
+      success: false,
+      error: "Failed to check technician application status",
+    });
+  }
+}

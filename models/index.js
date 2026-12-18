@@ -15,6 +15,7 @@ import Delivery from "./deliveryModel.js";
 import Notification from "./notificationModel.js";
 import Offer from "./offerModel.js";
 import ProductReview from "./productReviewModel.js";
+import TechnicianRating from "./technicianRatingModel.js";
 
 export {
   User,
@@ -34,4 +35,5 @@ export {
   Notification,
   Offer,
   ProductReview,
+  TechnicianRating,
 };
