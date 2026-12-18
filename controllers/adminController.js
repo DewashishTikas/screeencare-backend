@@ -15,23 +15,13 @@ import TechnicianApplication from "../models/technicianApplicationModel.js";
 import Payment from "../models/paymentModel.js";
 
 /**
- * Exclude orders whose online (Razorpay) payment is not yet completed.
- * COD orders are created with orderStatus: "confirmed" and have no razorpay Payment.
+ * Hide orders while paymentStatus is "pending" (and unpaid placed Razorpay attempts).
  */
 async function getAdminVisibleOrderFilter() {
-  const unpaidRazorpayOrderIds = await Payment.distinct("orderId", {
-    paymentMethod: "razorpay",
-    paymentStatus: { $ne: "paid" },
-  });
-
-  const hideConditions = [{ orderStatus: "placed", paymentStatus: { $ne: "paid" } }];
-  if (unpaidRazorpayOrderIds.length > 0) {
-    hideConditions.push({
-      _id: { $in: unpaidRazorpayOrderIds },
-      paymentStatus: { $ne: "paid" },
-    });
-  }
-  return { $nor: hideConditions };
+  return {
+    paymentStatus: { $ne: "pending" },
+    $nor: [{ orderStatus: "placed", paymentStatus: { $ne: "paid" } }],
+  };
 }
 
 /**
