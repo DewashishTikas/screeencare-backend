@@ -68,7 +68,7 @@ export async function handleRazorpayWebhook(req, res) {
     const razorpayEventId = req.headers["x-razorpay-event-id"] || null;
     const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
     const rawBody = req.rawBody ? req.rawBody.toString("utf8") : JSON.stringify(req.body || {});
-
+    console.log("recieved rawbody")
     let signatureVerified = false;
     if (webhookSecret) {
       if (!signature) {
@@ -83,7 +83,7 @@ export async function handleRazorpayWebhook(req, res) {
         });
         return res.status(400).json({ success: false, error: "Missing Razorpay webhook signature" });
       }
-
+      console.log("rzp signature")
       const expectedSignature = crypto
         .createHmac("sha256", webhookSecret)
         .update(rawBody)
