@@ -11,8 +11,8 @@ const router = Router();
 router.get("/whatsapp", verifyMetaWebhook);
 router.post("/whatsapp", handleMetaWebhook);
 
-// Razorpay Payment Webhook endpoint
-router.post("/razorpay-webhook#347893897", handleRazorpayWebhook);
+// Razorpay Payment Webhook endpoints (no URL fragment #...)
+router.post("/razorpay-webhook", handleRazorpayWebhook);
 
 
 export default router;
