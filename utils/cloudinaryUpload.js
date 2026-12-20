@@ -36,7 +36,7 @@ export async function uploadImageToCloudinary(fileData, { folder = "apexguard/pr
   formData.append("folder", folder);
   formData.append("signature", signature);
 
-  const response = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
+  const response = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/auto/upload`, {
     method: "POST",
     body: formData,
   });
@@ -52,4 +52,15 @@ export async function uploadImageToCloudinary(fileData, { folder = "apexguard/pr
     url: data.secure_url,
     publicId: data.public_id,
   };
+}
+
+/**
+ * Uploads a data URI to Cloudinary when configured; falls back to raw value if not configured or already a URL.
+ */
+export async function uploadDocumentIfConfigured(urlOrData, { folder = "apexguard/applications" } = {}) {
+  const raw = String(urlOrData || "").trim();
+  if (!raw || !raw.startsWith("data:") || !isCloudinaryConfigured()) {
+    return { url: raw, publicId: null };
+  }
+  return uploadImageToCloudinary(raw, { folder });
 }

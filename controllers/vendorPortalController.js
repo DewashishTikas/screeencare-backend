@@ -15,6 +15,7 @@ import {
   calculateSubscriptionBreakdown,
 } from "../utils/vendorEntitlements.js";
 import { ensureDefaultSubscriptionPlans } from "./subscriptionController.js";
+import { uploadDocumentIfConfigured } from "../utils/cloudinaryUpload.js";
 
 function isBusinessDetailsComplete(v) {
   if (!v) return false;
@@ -291,15 +292,28 @@ export async function submitVendorVerification(req, res) {
       }
     }
 
+    const uploadedDocs = [];
+    for (const d of docList) {
+      const uploaded = await uploadDocumentIfConfigured(d.urlOrData, {
+        folder: "apexguard/applications",
+      });
+      uploadedDocs.push({
+        name: d.name,
+        type: d.type,
+        urlOrData: uploaded.url,
+        publicId: uploaded.publicId,
+      });
+    }
+
     const verification = await VendorVerification.create({
       vendorId: vendor._id,
-      documents: docList,
+      documents: uploadedDocs,
       status: "PENDING",
       submittedAt: new Date(),
     });
 
-    vendor.documentName = docList[0].name;
-    vendor.documentData = docList[0].urlOrData;
+    vendor.documentName = uploadedDocs[0].name;
+    vendor.documentData = uploadedDocs[0].urlOrData;
     vendor.verificationStatus = "PENDING";
     vendor.onboardingStatus = "VERIFICATION_PENDING";
     vendor.rejectionReason = "";
@@ -363,11 +377,16 @@ export async function submitRequestedDocument(req, res) {
       return res.status(404).json({ success: false, error: "Verification request not found." });
     }
 
+    const uploaded = await uploadDocumentIfConfigured(urlOrData, {
+      folder: "apexguard/applications",
+    });
+
     docReq.uploadedDocument = {
       name: name.trim(),
       mimeType: String(mimeType || "").trim(),
       size: Number(size) || 0,
-      urlOrData: String(urlOrData),
+      urlOrData: uploaded.url,
+      publicId: uploaded.publicId,
       uploadedAt: new Date(),
     };
     docReq.status = "SUBMITTED";
@@ -376,7 +395,8 @@ export async function submitRequestedDocument(req, res) {
     verification.documents.push({
       name: `${docReq.documentName} - ${name.trim()}`,
       type: "requested_document",
-      urlOrData: String(urlOrData),
+      urlOrData: uploaded.url,
+      publicId: uploaded.publicId,
     });
     verification.status = "UNDER_REVIEW";
     verification.submittedAt = new Date();

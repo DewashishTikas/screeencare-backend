@@ -326,7 +326,7 @@ export async function createVendorPhoneBrand(req, res) {
       return res.status(ctx.errorStatus).json({ success: false, error: ctx.error });
     }
 
-    const { name, logo = null, logoPublicId = null } = req.body || {};
+    const { name } = req.body || {};
     if (!name?.trim()) {
       return res.status(400).json({ success: false, error: "Brand name is required." });
     }
@@ -347,8 +347,6 @@ export async function createVendorPhoneBrand(req, res) {
 
     const brand = await PhoneBrand.create({
       name: cleanName,
-      logo: logo ? String(logo).trim() : null,
-      logoPublicId: logoPublicId ? String(logoPublicId).trim() : null,
       status: "active",
     });
 
