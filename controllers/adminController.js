@@ -13,6 +13,8 @@ import OrderRating from "../models/orderRatingModel.js";
 import TechnicianRating from "../models/technicianRatingModel.js";
 import TechnicianApplication from "../models/technicianApplicationModel.js";
 import Payment from "../models/paymentModel.js";
+import Vendor from "../models/vendorModel.js";
+import VendorProduct from "../models/vendorProductModel.js";
 
 /**
  * Hide orders while paymentStatus is "pending" (and unpaid placed Razorpay attempts).
@@ -527,19 +529,21 @@ export async function createPhoneModel(req, res) {
  */
 export async function getAdminProducts(req, res) {
   try {
-    const { category, phoneModel, isActive, search, page = 1, limit = 20 } = req.query;
+    const { category, phoneModel, vendorId, isActive, search, page = 1, limit = 20 } = req.query;
     const query = {};
 
     if (category) query.categoryId = category;
     if (phoneModel) query.phoneModelId = phoneModel;
+    if (vendorId) query.vendorId = vendorId;
     if (isActive !== undefined) query.isActive = isActive === "true";
     if (search) query.name = { $regex: search.trim(), $options: "i" };
 
     const skip = (Math.max(1, parseInt(page, 10)) - 1) * parseInt(limit, 10);
 
-    const [products, total] = await Promise.all([
+    const [products, total, vendors] = await Promise.all([
       Product.find(query)
         .populate("categoryId", "name")
+        .populate("vendorId", "businessName ownerName businessEmail")
         .populate({
           path: "phoneModelId",
           select: "name brandId image",
@@ -550,6 +554,10 @@ export async function getAdminProducts(req, res) {
         .limit(parseInt(limit, 10))
         .lean(),
       Product.countDocuments(query),
+      Vendor.find({ verificationStatus: "APPROVED" })
+        .select("businessName ownerName")
+        .sort({ businessName: 1 })
+        .lean(),
     ]);
 
     // Attach current Inventory levels
@@ -567,6 +575,7 @@ export async function getAdminProducts(req, res) {
       total,
       page: parseInt(page, 10),
       totalPages: Math.ceil(total / parseInt(limit, 10)),
+      vendors,
       data: enriched,
     });
   } catch (error) {
@@ -577,84 +586,43 @@ export async function getAdminProducts(req, res) {
 
 /**
  * POST /admin/catalog/products
- * Create accessory product (tempered glass or flip cover) and initialize its inventory record
+ * Disabled: Admins can only view and remove vendor products, not add new products.
  */
 export async function createProduct(req, res) {
+  return res.status(403).json({
+    success: false,
+    error: "Admins cannot add products. Products are added by vendors.",
+  });
+}
+
+/**
+ * DELETE /admin/catalog/products/:productId
+ * Remove a product and its inventory (and linked VendorProduct if any)
+ */
+export async function deleteProduct(req, res) {
   try {
-    const {
-      categoryId,
-      phoneModelId,
-      name,
-      sku,
-      description,
-      price,
-      image,
-      images = [],
-      specifications = {},
-      features = [],
-      finish = null,
-      theme = null,
-      kitItems = [],
-      isActive = true,
-      initialQuantity = 0,
-      lowStockThreshold = 5,
-    } = req.body;
-
-    if (!categoryId || !phoneModelId || !name || !sku || price === undefined) {
-      return res.status(400).json({
-        success: false,
-        error: "categoryId, phoneModelId, name, sku, and price are required",
-      });
+    const { productId } = req.params;
+    const deleted = await Product.findByIdAndDelete(productId).lean();
+    if (!deleted) {
+      return res.status(404).json({ success: false, error: "Product not found" });
     }
 
-    const existingSku = await Product.findOne({ sku: sku.trim().toUpperCase() });
-    if (existingSku) {
-      return res.status(400).json({ success: false, error: "Product with this SKU already exists" });
+    await Inventory.deleteOne({ productId: deleted._id });
+
+    if (deleted.vendorProductId) {
+      await VendorProduct.findByIdAndDelete(deleted.vendorProductId);
+    } else {
+      await VendorProduct.deleteMany({ productId: deleted._id });
     }
 
-    const resolvedImage = image || (Array.isArray(images) && images[0]) || "";
-
-    const product = new Product({
-      categoryId,
-      phoneModelId,
-      name: name.trim(),
-      sku: sku.trim().toUpperCase(),
-      description: description ? description.trim() : "",
-      price: Number(price),
-      image: resolvedImage,
-      specifications: specifications && typeof specifications === "object" ? specifications : {},
-      features: Array.isArray(features) ? features.filter(Boolean) : [],
-      finish: finish || null,
-      theme: theme ? String(theme).trim() : null,
-      kitItems: Array.isArray(kitItems) ? kitItems.filter(Boolean) : [],
-      isActive,
-    });
-
-    await product.save();
-
-    // Auto-create corresponding Inventory record
-    const qty = Math.max(0, parseInt(initialQuantity, 10) || 0);
-    const inventory = new Inventory({
-      productId: product._id,
-      quantity: qty,
-      reservedQuantity: 0,
-      availableQuantity: qty,
-      lowStockThreshold: Math.max(0, parseInt(lowStockThreshold, 10) || 10),
-    });
-
-    await inventory.save();
-
-    return res.status(201).json({
+    return res.status(200).json({
       success: true,
-      message: "Product and inventory created successfully",
-      data: {
-        product,
-        stock: inventory,
-      },
+      message: "Product and its inventory removed successfully",
+      id: productId,
     });
   } catch (error) {
-    console.error("Error in createProduct:", error);
-    return res.status(500).json({ success: false, error: error.message || "Internal server error" });
+    console.error("Error in deleteProduct:", error);
+    return res.status(500).json({ success: false, error: "Internal server error" });
   }
 }
 
@@ -721,20 +689,25 @@ function inferCategoryType(product) {
  */
 export async function getInventory(req, res) {
   try {
-    const { lowStockOnly, search, page = 1, limit = 100 } = req.query;
+    const { lowStockOnly, search, vendorId, page = 1, limit = 100 } = req.query;
     const skip = (Math.max(1, parseInt(page, 10)) - 1) * parseInt(limit, 10);
 
     // Ensure every product has an Inventory record
-    const [allProducts, existingInvs] = await Promise.all([
-      Product.find().select("_id").lean(),
+    const [allProducts, existingInvs, vendors] = await Promise.all([
+      Product.find().select("_id vendorId").lean(),
       Inventory.find().select("productId").lean(),
+      Vendor.find({ verificationStatus: "APPROVED" })
+        .select("businessName ownerName")
+        .sort({ businessName: 1 })
+        .lean(),
     ]);
-    const existingIds = new Set(existingInvs.map((inv) => inv.productId.toString()));
+    const existingIds = new Set(existingInvs.map((inv) => inv.productId?.toString()));
     const missingProducts = allProducts.filter((p) => !existingIds.has(p._id.toString()));
     if (missingProducts.length > 0) {
       await Inventory.insertMany(
         missingProducts.map((p) => ({
           productId: p._id,
+          vendorId: p.vendorId || null,
           quantity: 15,
           reservedQuantity: 0,
           availableQuantity: 15,
@@ -745,15 +718,18 @@ export async function getInventory(req, res) {
     }
 
     let productIdsFilter = null;
-    if (search && search.trim()) {
-      const matchedProducts = await Product.find({
-        $or: [
+    if ((search && search.trim()) || vendorId) {
+      const productQuery = {};
+      if (search && search.trim()) {
+        productQuery.$or = [
           { name: { $regex: search.trim(), $options: "i" } },
           { sku: { $regex: search.trim(), $options: "i" } },
-        ],
-      })
-        .select("_id")
-        .lean();
+        ];
+      }
+      if (vendorId) {
+        productQuery.vendorId = vendorId;
+      }
+      const matchedProducts = await Product.find(productQuery).select("_id").lean();
       productIdsFilter = matchedProducts.map((p) => p._id);
     }
 
@@ -764,11 +740,13 @@ export async function getInventory(req, res) {
 
     const [inventories, total, allInvs] = await Promise.all([
       Inventory.find(query)
+        .populate("vendorId", "businessName ownerName")
         .populate({
           path: "productId",
-          select: "name sku price isActive image categoryId phoneModelId",
+          select: "name sku price isActive image categoryId phoneModelId vendorId",
           populate: [
             { path: "categoryId", select: "name" },
+            { path: "vendorId", select: "businessName ownerName" },
             {
               path: "phoneModelId",
               select: "name brandId",
@@ -790,6 +768,7 @@ export async function getInventory(req, res) {
       const status = avail <= 0 ? "out_of_stock" : avail < thresh ? "low_stock" : "in_stock";
       return {
         ...inv,
+        vendor: inv.vendorId || inv.productId?.vendorId || null,
         status,
         isLowStock: avail <= 0 || avail < thresh,
       };
@@ -807,6 +786,7 @@ export async function getInventory(req, res) {
       total,
       page: parseInt(page, 10),
       totalPages: Math.ceil(total / parseInt(limit, 10)),
+      vendors,
       summary,
       data,
     });
@@ -818,33 +798,39 @@ export async function getInventory(req, res) {
 
 /**
  * PATCH /admin/inventory/:productId
- * Adjust Inventory quantity or update lowStockThreshold (auto-creates Inventory if missing)
+ * Admins can remove/reduce stock or update lowStockThreshold (cannot add stock).
  */
 export async function updateInventory(req, res) {
   try {
     const { productId } = req.params;
-    const { quantity, addStock, lowStockThreshold } = req.body;
+    const { quantity, removeStock, addStock, lowStockThreshold } = req.body;
 
-    let inventory = await Inventory.findOne({ productId });
-    if (!inventory) {
-      const prod = await Product.findById(productId).select("_id").lean();
-      if (!prod) {
-        return res.status(404).json({ success: false, error: "Product not found" });
-      }
-      inventory = new Inventory({
-        productId,
-        quantity: 0,
-        reservedQuantity: 0,
-        availableQuantity: 0,
-        lowStockThreshold: 10,
+    if (addStock !== undefined && Number(addStock) > 0) {
+      return res.status(403).json({
+        success: false,
+        error: "Admins cannot add stock. Only vendors can add stock.",
       });
     }
 
-    if (addStock !== undefined) {
-      const added = Math.max(0, parseInt(addStock, 10) || 0);
-      inventory.quantity = (inventory.quantity || 0) + added;
+    const inventory = await Inventory.findOne({ productId });
+    if (!inventory) {
+      return res.status(404).json({ success: false, error: "Inventory record not found" });
+    }
+
+    const minAllowed = inventory.reservedQuantity || 0;
+
+    if (removeStock !== undefined) {
+      const removed = Math.max(0, parseInt(removeStock, 10) || 0);
+      inventory.quantity = Math.max(minAllowed, (inventory.quantity || 0) - removed);
     } else if (quantity !== undefined) {
-      inventory.quantity = Math.max(0, parseInt(quantity, 10) || 0);
+      const nextQty = Math.max(minAllowed, parseInt(quantity, 10) || 0);
+      if (nextQty > (inventory.quantity || 0)) {
+        return res.status(403).json({
+          success: false,
+          error: "Admins can only remove or reduce stock.",
+        });
+      }
+      inventory.quantity = nextQty;
     }
 
     if (lowStockThreshold !== undefined) {
@@ -853,6 +839,16 @@ export async function updateInventory(req, res) {
 
     await inventory.save();
 
+    await VendorProduct.updateMany(
+      { productId: inventory.productId },
+      {
+        $set: {
+          stockQuantity: inventory.quantity,
+          lowStockThreshold: inventory.lowStockThreshold,
+        },
+      }
+    );
+
     return res.status(200).json({
       success: true,
       message: "Inventory updated successfully",
@@ -860,6 +856,37 @@ export async function updateInventory(req, res) {
     });
   } catch (error) {
     console.error("Error in updateInventory:", error);
+    return res.status(500).json({ success: false, error: "Internal server error" });
+  }
+}
+
+/**
+ * DELETE /admin/inventory/:productId
+ * Remove all available stock for a product (zeros available stock while respecting reservedQuantity)
+ */
+export async function removeInventoryStock(req, res) {
+  try {
+    const { productId } = req.params;
+    const inventory = await Inventory.findOne({ productId });
+    if (!inventory) {
+      return res.status(404).json({ success: false, error: "Inventory record not found" });
+    }
+
+    inventory.quantity = inventory.reservedQuantity || 0;
+    await inventory.save();
+
+    await VendorProduct.updateMany(
+      { productId: inventory.productId },
+      { $set: { stockQuantity: inventory.quantity } }
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Available stock removed successfully",
+      data: inventory,
+    });
+  } catch (error) {
+    console.error("Error in removeInventoryStock:", error);
     return res.status(500).json({ success: false, error: "Internal server error" });
   }
 }

@@ -13,8 +13,10 @@ import {
   getAdminProducts,
   createProduct,
   updateProduct,
+  deleteProduct,
   getInventory,
   updateInventory,
+  removeInventoryStock,
   getAdminOrders,
   getAdminAddresses,
 } from "../controllers/adminController.js";
@@ -24,6 +26,8 @@ import {
   controlAdminOffer,
   createAdminPhoneSticker,
   updateOfferStickers,
+  getFirstTenOfferAdminSummary,
+  toggleFirstTenOfferAdmin,
 } from "../controllers/offerController.js";
 import {
   getAdminTechnicianApplications,
@@ -38,6 +42,23 @@ import {
   updateAdminCareerApplicationStatus,
   deleteAdminCareerApplication,
 } from "../controllers/cmsController.js";
+import {
+  getAdminVendors,
+  reviewAdminVendor,
+} from "../controllers/businessController.js";
+import {
+  getAdminPickupLocations,
+  addAdminPickupLocation,
+  setDefaultPickupLocation,
+  getAdminShipments,
+  getAdminShipmentById,
+  createAdminShipment,
+  assignAdminShipmentAwb,
+  requestAdminShipmentPickup,
+  getAdminShipmentLabel,
+  generateAdminShipmentManifest,
+  getAdminShipmentTracking,
+} from "../controllers/shippingController.js";
 import { validateUser } from "../middleware/validateUser.js";
 import { authorizeRoles } from "../middleware/authorizeRoles.js";
 
@@ -67,10 +88,12 @@ router.post("/catalog/models", createPhoneModel);
 router.get("/catalog/products", getAdminProducts);
 router.post("/catalog/products", createProduct);
 router.patch("/catalog/products/:productId", updateProduct);
+router.delete("/catalog/products/:productId", deleteProduct);
 
 // Inventory endpoints
 router.get("/inventory", getInventory);
 router.patch("/inventory/:productId", updateInventory);
+router.delete("/inventory/:productId", removeInventoryStock);
 
 // Orders & Addresses oversight
 router.get("/orders", getAdminOrders);
@@ -82,6 +105,8 @@ router.post("/offers", createAdminOffer);
 router.post("/offers/stickers", createAdminPhoneSticker);
 router.patch("/offers/:offerId/stickers", updateOfferStickers);
 router.patch("/offers/:offerId/action", controlAdminOffer);
+router.get("/offers/first-ten-summary", getFirstTenOfferAdminSummary);
+router.patch("/offers/first-ten-toggle", toggleFirstTenOfferAdmin);
 
 // CMS & Career Applications management
 router.get("/cms", getAdminCmsAll);
@@ -90,5 +115,22 @@ router.post("/cms/:key/reset", resetAdminCmsByKey);
 router.get("/career-applications", getAdminCareerApplications);
 router.patch("/career-applications/:id/status", updateAdminCareerApplicationStatus);
 router.delete("/career-applications/:id", deleteAdminCareerApplication);
+
+// B2B Shiprocket Shipping & Pickup Location Management (Admin only)
+router.get("/shipping/pickup-locations", getAdminPickupLocations);
+router.post("/shipping/pickup-locations", addAdminPickupLocation);
+router.patch("/shipping/pickup-locations/:id/default", setDefaultPickupLocation);
+router.get("/shipping/shipments", getAdminShipments);
+router.get("/shipping/shipments/:id", getAdminShipmentById);
+router.post("/shipping/shipments/:id/create", createAdminShipment);
+router.post("/shipping/shipments/:id/assign-awb", assignAdminShipmentAwb);
+router.post("/shipping/shipments/:id/request-pickup", requestAdminShipmentPickup);
+router.get("/shipping/shipments/:id/label", getAdminShipmentLabel);
+router.post("/shipping/shipments/:id/manifest", generateAdminShipmentManifest);
+router.get("/shipping/shipments/:id/tracking", getAdminShipmentTracking);
+
+// Vendor / Business registration approvals
+router.get("/vendors", getAdminVendors);
+router.patch("/vendors/:id/review", reviewAdminVendor);
 
 export default router;

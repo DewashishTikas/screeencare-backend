@@ -101,6 +101,25 @@ const orderSchema = new Schema(
         max: [1, "Only 1 free sticker is allowed per order"],
       },
     },
+    complimentaryItem: {
+      productType: { type: String, default: "" },
+      name: { type: String, default: "" },
+      quantity: { type: Number, default: 0 },
+      price: { type: Number, default: 0 },
+      isFree: { type: Boolean, default: true },
+      offerId: { type: Schema.Types.ObjectId, ref: "Offer", default: null },
+      fulfilmentStatus: {
+        type: String,
+        enum: ["PENDING", "PACKED", "DISPATCHED", "FULFILLED"],
+        default: "PENDING",
+      },
+    },
+    vendorId: {
+      type: Schema.Types.ObjectId,
+      ref: "Vendor",
+      default: null,
+      index: true,
+    },
     shippingAddress: {
       type: orderAddressSnapshotSchema,
       required: [true, "Shipping address snapshot is required"],

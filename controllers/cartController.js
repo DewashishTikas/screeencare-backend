@@ -5,6 +5,7 @@ import Inventory from "../models/inventoryModel.js";
 import Order from "../models/orderModel.js";
 import { PhoneSticker } from "../models/offerModel.js";
 import { checkTopTenOfferEligibility, orderHasQualifyingProduct } from "./offerController.js";
+import { evaluateCartOfferEligibility } from "../utils/firstTenStickerOfferService.js";
 
 // Ensure legacy single-field userId_1 unique index does not block separate consumer/business carts
 Cart.collection.dropIndex("userId_1").catch(() => {});
@@ -133,6 +134,7 @@ export async function getCart(req, res) {
 
     if (!cart) {
       cart = { userId, customerType, items: [] };
+      const promotionalOffer = await evaluateCartOfferEligibility({ items: [], userId });
       return res.status(200).json({
         success: true,
         data: {
@@ -142,6 +144,7 @@ export async function getCart(req, res) {
           subtotal: 0,
           allInStock: true,
           freeSticker: null,
+          promotionalOffer,
         },
       });
     }
@@ -196,6 +199,11 @@ export async function getCart(req, res) {
         };
       });
 
+    const promotionalOffer = await evaluateCartOfferEligibility({
+      items: cart.items,
+      userId,
+    });
+
     return res.status(200).json({
       success: true,
       data: {
@@ -205,6 +213,7 @@ export async function getCart(req, res) {
         subtotal,
         allInStock,
         freeSticker: customerType === "consumer" && cart?.freeSticker?.stickerId ? cart.freeSticker : null,
+        promotionalOffer,
       },
     });
   } catch (error) {

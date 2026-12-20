@@ -8,6 +8,10 @@ import Notification from "../models/notificationModel.js";
 import PaymentWebhook from "../models/paymentWebhookModel.js";
 import { finalizeReservedStock, releaseReservedStock } from "../utils/stockService.js";
 import { redeemTopTenOfferForOrder } from "./offerController.js";
+import {
+  claimOfferOnPaymentVerified,
+  releaseOfferReservation,
+} from "../utils/firstTenStickerOfferService.js";
 
 /**
  * Helper to store a Razorpay webhook event in the database (idempotent per paymentId + event).
@@ -163,6 +167,10 @@ export async function handleRazorpayWebhook(req, res) {
 
         await finalizeReservedStock(order.items);
         await redeemTopTenOfferForOrder(order, order.userId);
+        await claimOfferOnPaymentVerified({
+          orderId: order._id,
+          paymentReference: razorpayPaymentId || "",
+        });
 
         const purchasedProductIds = order.items.map((item) => item.productId);
         const clearCartFilter =
@@ -218,6 +226,7 @@ export async function handleRazorpayWebhook(req, res) {
       }
 
       await releaseReservedStock(order.items);
+      await releaseOfferReservation({ orderId: order._id, status: "RELEASED" });
 
       order.paymentStatus = "failed";
       order.orderStatus = "cancelled";

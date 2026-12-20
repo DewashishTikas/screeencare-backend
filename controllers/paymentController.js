@@ -19,6 +19,10 @@ import {
   releaseStalePendingReservations,
 } from "../utils/stockService.js";
 import { redeemTopTenOfferForOrder } from "./offerController.js";
+import {
+  reserveOfferSlotForOrder,
+  claimOfferOnPaymentVerified,
+} from "../utils/firstTenStickerOfferService.js";
 
 /**
  * Helper to call Razorpay Orders API using native fetch
@@ -311,6 +315,16 @@ export async function createPaymentOrder(req, res) {
       deliveryStatus: "pending",
     });
 
+    const offerReservation = await reserveOfferSlotForOrder({
+      orderItems: validatedOrderItems,
+      userId,
+      orderId: order._id,
+    });
+    if (offerReservation.reserved) {
+      order.complimentaryItem = offerReservation.complimentaryItem;
+      order.freeSticker = offerReservation.freeSticker;
+    }
+
     await order.save();
 
     // 8. Create Razorpay Order
@@ -530,6 +544,10 @@ export async function verifyPayment(req, res) {
     order = claimedOrder;
 
     await redeemTopTenOfferForOrder(order, order.userId);
+    await claimOfferOnPaymentVerified({
+      orderId: order._id,
+      paymentReference: razorpay_payment_id || "",
+    });
 
     // Update Payment
     const updatedPayment = await Payment.findOneAndUpdate(

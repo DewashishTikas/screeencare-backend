@@ -18,6 +18,16 @@ import ProductReview from "./productReviewModel.js";
 import TechnicianRating from "./technicianRatingModel.js";
 import CmsContent from "./cmsContentModel.js";
 import CareerApplication from "./careerApplicationModel.js";
+import SubscriptionPlan from "./subscriptionPlanModel.js";
+import VendorSubscription from "./vendorSubscriptionModel.js";
+import SubscriptionPayment from "./subscriptionPaymentModel.js";
+import Vendor from "./vendorModel.js";
+import VendorProduct from "./vendorProductModel.js";
+import VendorOrder from "./vendorOrderModel.js";
+import VendorVerification from "./vendorVerificationModel.js";
+import OfferClaim from "./offerClaimModel.js";
+import PickupLocation from "./pickupLocationModel.js";
+import Shipment from "./shipmentModel.js";
 
 export {
   User,
@@ -40,4 +50,14 @@ export {
   TechnicianRating,
   CmsContent,
   CareerApplication,
+  SubscriptionPlan,
+  VendorSubscription,
+  SubscriptionPayment,
+  Vendor,
+  VendorProduct,
+  VendorOrder,
+  VendorVerification,
+  OfferClaim,
+  PickupLocation,
+  Shipment,
 };

@@ -17,6 +17,9 @@ import decorateKitRoutes from "./routes/decorateKitRoutes.js"
 import offerRoutes from "./routes/offerRoutes.js"
 import technicianApplicationRoutes from "./routes/technicianApplicationRoutes.js"
 import cmsRoutes from "./routes/cmsRoutes.js"
+import subscriptionRoutes from "./routes/subscriptionRoutes.js"
+import vendorDashboardRoutes from "./routes/vendorDashboardRoutes.js"
+import vendorRoutes from "./routes/vendorRoutes.js"
 await connectDB()
 const app = express()
 app.set('trust proxy', true);
@@ -66,6 +69,7 @@ app.use(cors({
 }))
 app.use(
   express.json({
+    limit: "35mb",
     verify: (req, _res, buf) => {
       req.rawBody = buf;
     },
@@ -90,11 +94,16 @@ app.use("/orders", orderRoutes)
 app.use("/delivery", deliveryRoutes)
 app.use("/admin", adminRoutes)
 app.use("/webhooks", webhookRoutes)
+app.use("/api/webhooks", webhookRoutes)
 app.use("/business", businessRoutes)
 app.use("/decorate-kits", decorateKitRoutes)
 app.use("/offers", offerRoutes)
 app.use("/technician-applications", technicianApplicationRoutes)
 app.use("/cms", cmsRoutes)
+app.use("/subscriptions", subscriptionRoutes)
+app.use("/vendor-dashboard", vendorDashboardRoutes)
+app.use("/api/vendor", vendorRoutes)
+app.use("/vendor", vendorRoutes)
 
 app.listen(process.env.PORT, () => {
   console.log(`Listening at port ${process.env.PORT}`);

@@ -120,6 +120,16 @@ const offerSchema = new Schema(
       default: 0,
       min: [0, "Redeemed count cannot be negative"],
     },
+    reservedCount: {
+      type: Number,
+      default: 0,
+      min: [0, "Reserved count cannot be negative"],
+    },
+    stickerStock: {
+      type: Number,
+      default: 10,
+      min: [0, "Sticker stock cannot be negative"],
+    },
     redeemedByUsers: [
       {
         type: Schema.Types.ObjectId,

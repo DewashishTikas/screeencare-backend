@@ -4,6 +4,10 @@ import Product from "../models/productModel.js";
 import Cart from "../models/cartModel.js";
 import Session from "../models/sessionModel.js";
 import Inventory from "../models/inventoryModel.js";
+import {
+  getAdminFirstTenOfferSummary,
+  getOrCreateFirstTenOffer,
+} from "../utils/firstTenStickerOfferService.js";
 
 async function attachInventoryToStickers(stickers = []) {
   if (!Array.isArray(stickers) || stickers.length === 0) return [];
@@ -924,5 +928,54 @@ export async function updateOfferStickers(req, res) {
   } catch (error) {
     console.error("Error in updateOfferStickers:", error);
     return res.status(500).json({ success: false, error: "Failed to update offer stickers" });
+  }
+}
+
+/**
+ * GET /admin/offers/first-ten-summary
+ */
+export async function getFirstTenOfferAdminSummary(req, res) {
+  try {
+    const summary = await getAdminFirstTenOfferSummary();
+    return res.status(200).json({ success: true, ...summary });
+  } catch (error) {
+    console.error("getFirstTenOfferAdminSummary error:", error);
+    return res.status(500).json({ success: false, error: "Failed to fetch First-10 offer summary" });
+  }
+}
+
+/**
+ * PATCH /admin/offers/first-ten-toggle
+ */
+export async function toggleFirstTenOfferAdmin(req, res) {
+  try {
+    const offer = await getOrCreateFirstTenOffer();
+    const { isActive, stickerStock } = req.body || {};
+
+    const update = {};
+    if (typeof isActive === "boolean") {
+      // Do not reactivate if all 10 claims are already completed
+      if (isActive && Number(offer.redeemedCount || 0) >= Number(offer.maxRedemptions || 10)) {
+        return res.status(400).json({
+          success: false,
+          error: "All 10 offer slots have already been claimed.",
+        });
+      }
+      update.isActive = isActive;
+      update.status = isActive ? "active" : "paused";
+    }
+    if (stickerStock !== undefined) {
+      const parsedStock = Math.max(Number(offer.redeemedCount || 0), Number(stickerStock) || 0);
+      update.stickerStock = parsedStock;
+    }
+
+    await Offer.updateOne({ _id: offer._id }, { $set: update });
+    invalidateActiveOfferCache();
+
+    const summary = await getAdminFirstTenOfferSummary();
+    return res.status(200).json({ success: true, ...summary });
+  } catch (error) {
+    console.error("toggleFirstTenOfferAdmin error:", error);
+    return res.status(500).json({ success: false, error: "Failed to update offer settings" });
   }
 }

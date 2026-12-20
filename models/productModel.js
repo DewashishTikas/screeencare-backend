@@ -62,6 +62,13 @@ const productSchema = new Schema(
       type: [String],
       default: [],
     },
+    deliverableSticker: {
+      enabled: { type: Boolean, default: false },
+      stickerId: { type: Schema.Types.ObjectId, ref: "PhoneSticker", default: null },
+      name: { type: String, default: "", trim: true },
+      image: { type: String, default: "", trim: true },
+      quantity: { type: Number, default: 1, min: 1 },
+    },
     rating: {
       average: {
         type: Number,
@@ -74,6 +81,18 @@ const productSchema = new Schema(
         default: 0,
         min: 0,
       },
+    },
+    vendorId: {
+      type: Schema.Types.ObjectId,
+      ref: "Vendor",
+      default: null,
+      index: true,
+    },
+    vendorProductId: {
+      type: Schema.Types.ObjectId,
+      ref: "VendorProduct",
+      default: null,
+      index: true,
     },
     isActive: {
       type: Boolean,

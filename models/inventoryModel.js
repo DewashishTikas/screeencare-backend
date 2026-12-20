@@ -9,6 +9,12 @@ const inventorySchema = new Schema(
       sparse: true,
       index: true,
     },
+    vendorId: {
+      type: Schema.Types.ObjectId,
+      ref: "Vendor",
+      default: null,
+      index: true,
+    },
     offerId: {
       type: Schema.Types.ObjectId,
       ref: "Offer",

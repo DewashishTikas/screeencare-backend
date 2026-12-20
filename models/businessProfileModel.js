@@ -61,6 +61,87 @@ const businessProfileSchema = new Schema(
       default: "",
       trim: true,
     },
+    businessEmail: {
+      type: String,
+      default: "",
+      trim: true,
+      lowercase: true,
+    },
+    businessType: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    documentName: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    documentData: {
+      type: String,
+      default: "",
+    },
+    verificationStatus: {
+      type: String,
+      enum: ["pending", "approved", "rejected"],
+      default: "pending",
+      index: true,
+    },
+    verificationChecklist: {
+      businessVerified: { type: Boolean, default: false },
+      addressVerified: { type: Boolean, default: false },
+      documentVerified: { type: Boolean, default: false },
+    },
+    rejectionReason: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    reviewedBy: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    reviewedAt: {
+      type: Date,
+      default: null,
+    },
+    subscriptionPlan: {
+      type: String,
+      enum: ["", "basic", "growth", "enterprise", "starter", "premium"],
+      default: "",
+    },
+    billingCycle: {
+      type: String,
+      enum: ["", "monthly", "yearly"],
+      default: "",
+    },
+    subscriptionStatus: {
+      type: String,
+      enum: ["inactive", "active", "cancelled"],
+      default: "inactive",
+      index: true,
+    },
+    subscriptionAmount: {
+      type: Number,
+      default: 0,
+    },
+    subscriptionOrderId: {
+      type: String,
+      default: "",
+    },
+    subscriptionPaymentId: {
+      type: String,
+      default: "",
+    },
+    subscriptionStartedAt: {
+      type: Date,
+      default: null,
+    },
+    subscriptionExpiresAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,

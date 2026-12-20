@@ -107,7 +107,14 @@ function resolvePhoneImage(phone) {
 export async function getPhones(req, res) {
   try {
     const { brand, brandName, search, page = 1, limit = 20 } = req.query;
-    const filter = { status: "active" };
+    const vendorPhoneModelIds = await Product.distinct("phoneModelId", {
+      isActive: true,
+      vendorId: { $ne: null },
+    });
+    const filter = {
+      status: "active",
+      _id: { $in: vendorPhoneModelIds },
+    };
 
     // Support filtering by brandId (ObjectId) or brandName
     const brandQuery = brand || brandName;
@@ -269,6 +276,7 @@ async function getPhoneAccessoriesByCategory(req, res, { categoryRegex, defaultC
 
     const products = await Product.find(productQuery)
       .populate("categoryId", "name")
+      .populate("vendorId", "businessName ownerName")
       .lean();
 
     const stockMap = await resolveStockForProducts(products, defaultCategoryType);
@@ -412,6 +420,7 @@ export async function getAccessoriesForPhone(req, res) {
 
     let products = await Product.find({ $and: andClauses })
       .populate("categoryId", "name")
+      .populate("vendorId", "businessName ownerName")
       .lean();
 
     // If no products matched this phone, fallback strictly within the requested category
@@ -426,6 +435,7 @@ export async function getAccessoriesForPhone(req, res) {
 
       const templates = await Product.find({ $and: fallbackClauses })
         .populate("categoryId", "name")
+        .populate("vendorId", "businessName ownerName")
         .limit(4)
         .lean();
 
