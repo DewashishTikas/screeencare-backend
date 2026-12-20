@@ -8,6 +8,16 @@ const phoneBrandSchema = new Schema(
       trim: true,
       unique: true,
     },
+    logo: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+    logoPublicId: {
+      type: String,
+      default: null,
+      trim: true,
+    },
     status: {
       type: String,
       enum: ["active", "inactive"],

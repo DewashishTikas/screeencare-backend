@@ -18,6 +18,7 @@ import {
   getVendorDashboardOverview,
   getVendorCatalogOptions,
   uploadVendorImage,
+  createVendorPhoneBrand,
   createVendorPhoneModel,
   getVendorProducts,
   createVendorProduct,
@@ -53,6 +54,7 @@ router.get("/subscription/history", getVendorSubscriptionHistory);
 router.get("/dashboard/overview", getVendorDashboardOverview);
 router.get("/catalog-options", getVendorCatalogOptions);
 router.post("/upload-image", uploadVendorImage);
+router.post("/phone-brands", createVendorPhoneBrand);
 router.post("/phone-models", createVendorPhoneModel);
 router.get("/products", getVendorProducts);
 router.post("/products", createVendorProduct);

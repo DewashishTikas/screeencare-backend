@@ -316,6 +316,50 @@ export async function uploadVendorImage(req, res) {
 }
 
 /**
+ * POST /api/vendor/phone-brands
+ * Allows an active verified vendor to add a PhoneBrand (case-insensitive deduplication).
+ */
+export async function createVendorPhoneBrand(req, res) {
+  try {
+    const ctx = await resolveActiveVendorContext(req.user._id);
+    if (ctx.error) {
+      return res.status(ctx.errorStatus).json({ success: false, error: ctx.error });
+    }
+
+    const { name, logo = null, logoPublicId = null } = req.body || {};
+    if (!name?.trim()) {
+      return res.status(400).json({ success: false, error: "Brand name is required." });
+    }
+
+    const cleanName = name.trim();
+    const escaped = cleanName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const existing = await PhoneBrand.findOne({
+      name: { $regex: `^${escaped}$`, $options: "i" },
+    }).lean();
+
+    if (existing) {
+      return res.status(200).json({
+        success: true,
+        existing: true,
+        brand: existing,
+      });
+    }
+
+    const brand = await PhoneBrand.create({
+      name: cleanName,
+      logo: logo ? String(logo).trim() : null,
+      logoPublicId: logoPublicId ? String(logoPublicId).trim() : null,
+      status: "active",
+    });
+
+    return res.status(201).json({ success: true, brand });
+  } catch (error) {
+    console.error("createVendorPhoneBrand error:", error);
+    return res.status(500).json({ success: false, error: "Failed to add phone brand" });
+  }
+}
+
+/**
  * POST /api/vendor/phone-models
  * Allows an active verified vendor to add a PhoneModel under an existing PhoneBrand.
  */
