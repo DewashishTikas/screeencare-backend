@@ -1,5 +1,6 @@
 import { Router } from "express";
 import {
+  getPublicCategories,
   getPhoneBrands,
   getPhones,
   getPhoneById,
@@ -18,6 +19,9 @@ import {
 } from "../middleware/phoneMiddleware.js";
 
 const router = Router();
+
+// GET /phones/categories - List all active categories
+router.get("/categories", getPublicCategories);
 
 // GET /phones/brands - List all active phone brands
 router.get("/brands", getPhoneBrands);

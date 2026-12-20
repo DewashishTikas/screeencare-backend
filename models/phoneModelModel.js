@@ -25,7 +25,7 @@ const phoneModelSchema = new Schema(
     },
     status: {
       type: String,
-      enum: ["active", "inactive"],
+      enum: ["active", "inactive", "pending"],
       default: "active",
       index: true,
     },

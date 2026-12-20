@@ -71,6 +71,24 @@ async function resolveStockForProducts(products, defaultCategoryType = "tempered
  * GET /phones/brands
  * List all active phone brands
  */
+export async function getPublicCategories(req, res) {
+  try {
+    const categories = await Category.find({ status: { $ne: "inactive" } })
+      .select("_id name slug description")
+      .sort({ name: 1 })
+      .lean();
+
+    return res.status(200).json({
+      success: true,
+      count: categories.length,
+      data: categories,
+    });
+  } catch (error) {
+    console.error("Error in getPublicCategories:", error);
+    return res.status(500).json({ success: false, error: "Internal server error" });
+  }
+}
+
 export async function getPhoneBrands(req, res) {
   try {
     const includeAll = req.query.includeAll === "true";

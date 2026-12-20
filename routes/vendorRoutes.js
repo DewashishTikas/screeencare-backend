@@ -28,6 +28,12 @@ import {
   updateVendorOrderStatus,
   updateVendorOrderStickerStatus,
 } from "../controllers/vendorDashboardController.js";
+import {
+  bulkUploadMiddleware,
+  downloadBulkImportTemplate,
+  startVendorBulkImport,
+  getVendorBulkImportStatus,
+} from "../controllers/vendorBulkImportController.js";
 
 const router = Router();
 
@@ -60,6 +66,12 @@ router.get("/products", getVendorProducts);
 router.post("/products", createVendorProduct);
 router.patch("/products/:id", updateVendorProduct);
 router.delete("/products/:id", deleteVendorProduct);
+
+// Vendor Bulk Import (Excel/CSV + Direct Folder Upload, no ZIP)
+router.get("/bulk-import/template", downloadBulkImportTemplate);
+router.post("/bulk-import/start", bulkUploadMiddleware, startVendorBulkImport);
+router.get("/bulk-import/:jobId", getVendorBulkImportStatus);
+
 router.get("/orders", getVendorOrders);
 router.patch("/orders/:id/status", updateVendorOrderStatus);
 router.patch("/orders/:id/sticker-status", updateVendorOrderStickerStatus);

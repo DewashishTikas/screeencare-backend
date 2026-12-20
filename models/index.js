@@ -28,6 +28,7 @@ import VendorVerification from "./vendorVerificationModel.js";
 import OfferClaim from "./offerClaimModel.js";
 import PickupLocation from "./pickupLocationModel.js";
 import Shipment from "./shipmentModel.js";
+import BulkImportJob from "./bulkImportJobModel.js";
 
 export {
   User,
@@ -60,4 +61,5 @@ export {
   OfferClaim,
   PickupLocation,
   Shipment,
+  BulkImportJob,
 };
