@@ -73,7 +73,22 @@ async function resolveStockForProducts(products, defaultCategoryType = "tempered
  */
 export async function getPhoneBrands(req, res) {
   try {
-    const brands = await PhoneBrand.find({ status: "active" })
+    const includeAll = req.query.includeAll === "true";
+    const filter = { status: "active" };
+
+    if (!includeAll) {
+      const activeProductModelIds = await Product.distinct("phoneModelId", {
+        isActive: true,
+        vendorId: { $ne: null },
+      });
+      const eligibleBrandIds = await PhoneModel.distinct("brandId", {
+        _id: { $in: activeProductModelIds },
+        status: "active",
+      });
+      filter._id = { $in: eligibleBrandIds };
+    }
+
+    const brands = await PhoneBrand.find(filter)
       .select("_id name logo status")
       .sort({ name: 1 })
       .lean();

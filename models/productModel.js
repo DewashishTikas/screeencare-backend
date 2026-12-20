@@ -40,6 +40,14 @@ const productSchema = new Schema(
     image: {
       type: String,
     },
+    imagePublicId: {
+      type: String,
+      default: null,
+    },
+    imagePublicIds: {
+      type: [String],
+      default: [],
+    },
     specifications: {
       type: Schema.Types.Mixed,
       default: {},

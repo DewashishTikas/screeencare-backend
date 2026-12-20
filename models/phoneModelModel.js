@@ -18,6 +18,11 @@ const phoneModelSchema = new Schema(
       default: null,
       trim: true,
     },
+    imagePublicId: {
+      type: String,
+      default: null,
+      trim: true,
+    },
     status: {
       type: String,
       enum: ["active", "inactive"],

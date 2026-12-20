@@ -5,6 +5,7 @@ import {
   saveVendorBusinessDetails,
   getVendorVerificationStatus,
   submitVendorVerification,
+  submitRequestedDocument,
   createVendorSubscription,
   verifyVendorSubscriptionPortal,
   getCurrentVendorSubscription,
@@ -16,6 +17,8 @@ import { cancelVendorSubscription } from "../controllers/subscriptionController.
 import {
   getVendorDashboardOverview,
   getVendorCatalogOptions,
+  uploadVendorImage,
+  createVendorPhoneModel,
   getVendorProducts,
   createVendorProduct,
   updateVendorProduct,
@@ -36,6 +39,7 @@ router.post("/business-details", saveVendorBusinessDetails);
 // Verification
 router.get("/verification", getVendorVerificationStatus);
 router.post("/verification/submit", submitVendorVerification);
+router.post("/verification/requests/:requestId/upload", submitRequestedDocument);
 
 // Subscriptions & Billing
 router.post("/subscription/create", createVendorSubscription);
@@ -48,6 +52,8 @@ router.get("/subscription/history", getVendorSubscriptionHistory);
 // Vendor Dashboard, Products, Inventory & Orders
 router.get("/dashboard/overview", getVendorDashboardOverview);
 router.get("/catalog-options", getVendorCatalogOptions);
+router.post("/upload-image", uploadVendorImage);
+router.post("/phone-models", createVendorPhoneModel);
 router.get("/products", getVendorProducts);
 router.post("/products", createVendorProduct);
 router.patch("/products/:id", updateVendorProduct);

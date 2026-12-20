@@ -534,3 +534,109 @@ export async function reviewAdminVendor(req, res) {
     return res.status(500).json({ success: false, error: "Failed to update vendor review" });
   }
 }
+
+/**
+ * POST /admin/vendors/:id/request-document
+ * Admin requests a specific additional document with a detailed description from a vendor.
+ */
+export async function requestVendorDocument(req, res) {
+  try {
+    const { id } = req.params;
+    const { documentName, description } = req.body || {};
+
+    if (!documentName?.trim() || !description?.trim()) {
+      return res.status(400).json({
+        success: false,
+        error: "Both document name and description/reason are required.",
+      });
+    }
+
+    const vendor = await Vendor.findById(id);
+    if (!vendor) {
+      return res.status(404).json({ success: false, error: "Vendor not found" });
+    }
+
+    let verification = await VendorVerification.findOne({ vendorId: vendor._id }).sort({ createdAt: -1 });
+    if (!verification) {
+      verification = new VendorVerification({
+        vendorId: vendor._id,
+        documents: vendor.documentData
+          ? [{ name: vendor.documentName || "Business Proof", type: "business_proof", urlOrData: vendor.documentData }]
+          : [],
+        status: "RESUBMISSION_REQUIRED",
+        submittedAt: vendor.createdAt || new Date(),
+      });
+    }
+
+    verification.documentRequests.push({
+      documentName: documentName.trim(),
+      description: description.trim(),
+      requestedBy: req.user._id,
+      requestedAt: new Date(),
+      status: "PENDING_SUBMISSION",
+    });
+    verification.status = "RESUBMISSION_REQUIRED";
+    verification.requestedDocuments = documentName.trim();
+    verification.rejectionReason = description.trim();
+    verification.reviewedBy = req.user._id;
+    verification.reviewedAt = new Date();
+    await verification.save();
+
+    vendor.verificationStatus = "RESUBMISSION_REQUIRED";
+    vendor.rejectionReason = description.trim();
+    vendor.reviewedBy = req.user._id;
+    vendor.reviewedAt = new Date();
+    await vendor.save();
+
+    return res.status(201).json({
+      success: true,
+      vendor,
+      verificationRecord: verification,
+    });
+  } catch (error) {
+    console.error("Error in requestVendorDocument:", error);
+    return res.status(500).json({ success: false, error: "Failed to request document" });
+  }
+}
+
+/**
+ * PATCH /admin/vendors/:id/document-requests/:requestId
+ * Admin approves, rejects, or marks a submitted requested document under review.
+ */
+export async function reviewVendorDocumentRequest(req, res) {
+  try {
+    const { id, requestId } = req.params;
+    const { status, reviewNote = "" } = req.body || {};
+    const canonical = String(status || "").toUpperCase().trim();
+    if (!["UNDER_REVIEW", "APPROVED", "REJECTED"].includes(canonical)) {
+      return res.status(400).json({ success: false, error: "Invalid document request status." });
+    }
+
+    const verification = await VendorVerification.findOne({
+      vendorId: id,
+      "documentRequests._id": requestId,
+    });
+    if (!verification) {
+      return res.status(404).json({ success: false, error: "Document request not found." });
+    }
+
+    const docReq = verification.documentRequests.id(requestId);
+    if (!docReq) {
+      return res.status(404).json({ success: false, error: "Document request not found." });
+    }
+
+    docReq.status = canonical;
+    docReq.reviewedBy = req.user._id;
+    docReq.reviewedAt = new Date();
+    docReq.reviewNote = String(reviewNote || "").trim();
+    await verification.save();
+
+    return res.status(200).json({
+      success: true,
+      verificationRecord: verification,
+    });
+  } catch (error) {
+    console.error("Error in reviewVendorDocumentRequest:", error);
+    return res.status(500).json({ success: false, error: "Failed to review document request" });
+  }
+}

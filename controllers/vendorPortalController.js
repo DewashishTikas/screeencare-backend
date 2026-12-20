@@ -323,6 +323,82 @@ export async function submitVendorVerification(req, res) {
 }
 
 /**
+ * POST /api/vendor/verification/requests/:requestId/upload
+ * Vendor uploads or resubmits a document for a specific Admin document request.
+ */
+export async function submitRequestedDocument(req, res) {
+  try {
+    const { requestId } = req.params;
+    const { name, mimeType = "", size = 0, urlOrData } = req.body || {};
+
+    if (!name?.trim() || !urlOrData) {
+      return res.status(400).json({
+        success: false,
+        error: "Document file name and file data are required.",
+      });
+    }
+
+    if (String(urlOrData).length > 7_200_000) {
+      return res.status(400).json({
+        success: false,
+        error: "Document exceeds the 5 MB file size limit.",
+      });
+    }
+
+    const vendor = await Vendor.findOne({ userId: req.user._id });
+    if (!vendor) {
+      return res.status(404).json({ success: false, error: "Vendor profile not found." });
+    }
+
+    const verification = await VendorVerification.findOne({
+      vendorId: vendor._id,
+      "documentRequests._id": requestId,
+    });
+    if (!verification) {
+      return res.status(404).json({ success: false, error: "Verification request not found." });
+    }
+
+    const docReq = verification.documentRequests.id(requestId);
+    if (!docReq) {
+      return res.status(404).json({ success: false, error: "Verification request not found." });
+    }
+
+    docReq.uploadedDocument = {
+      name: name.trim(),
+      mimeType: String(mimeType || "").trim(),
+      size: Number(size) || 0,
+      urlOrData: String(urlOrData),
+      uploadedAt: new Date(),
+    };
+    docReq.status = "SUBMITTED";
+    docReq.reviewNote = "";
+
+    verification.documents.push({
+      name: `${docReq.documentName} - ${name.trim()}`,
+      type: "requested_document",
+      urlOrData: String(urlOrData),
+    });
+    verification.status = "UNDER_REVIEW";
+    verification.submittedAt = new Date();
+    await verification.save();
+
+    vendor.verificationStatus = "UNDER_REVIEW";
+    vendor.onboardingStatus = "VERIFICATION_PENDING";
+    await vendor.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Requested document uploaded successfully.",
+      vendor,
+      verification,
+    });
+  } catch (error) {
+    console.error("submitRequestedDocument error:", error);
+    return res.status(500).json({ success: false, error: "Failed to upload requested document" });
+  }
+}
+
+/**
  * POST /api/vendor/subscription/create
  * Creates pending subscription + Razorpay subscription/order with server-computed GST (18%).
  */

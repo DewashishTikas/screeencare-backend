@@ -45,6 +45,8 @@ import {
 import {
   getAdminVendors,
   reviewAdminVendor,
+  requestVendorDocument,
+  reviewVendorDocumentRequest,
 } from "../controllers/businessController.js";
 import {
   getAdminPickupLocations,
@@ -132,5 +134,7 @@ router.get("/shipping/shipments/:id/tracking", getAdminShipmentTracking);
 // Vendor / Business registration approvals
 router.get("/vendors", getAdminVendors);
 router.patch("/vendors/:id/review", reviewAdminVendor);
+router.post("/vendors/:id/request-document", requestVendorDocument);
+router.patch("/vendors/:id/document-requests/:requestId", reviewVendorDocumentRequest);
 
 export default router;

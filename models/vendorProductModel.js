@@ -25,10 +25,17 @@ const vendorProductSchema = new Schema(
       ref: "Category",
       default: null,
     },
+    phoneBrandId: {
+      type: Schema.Types.ObjectId,
+      ref: "PhoneBrand",
+      default: null,
+      index: true,
+    },
     phoneModelId: {
       type: Schema.Types.ObjectId,
       ref: "PhoneModel",
       default: null,
+      index: true,
     },
     name: {
       type: String,
@@ -69,6 +76,10 @@ const vendorProductSchema = new Schema(
       min: 1,
     },
     images: {
+      type: [String],
+      default: [],
+    },
+    imagePublicIds: {
       type: [String],
       default: [],
     },

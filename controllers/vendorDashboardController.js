@@ -9,6 +9,7 @@ import {
   Product,
   Inventory,
   Category,
+  PhoneBrand,
   PhoneModel,
 } from "../models/index.js";
 import { PhoneSticker } from "../models/offerModel.js";
@@ -17,6 +18,7 @@ import {
   normalizeVerificationStatus,
   getEntitlementsForPlan,
 } from "../utils/vendorEntitlements.js";
+import { uploadImageToCloudinary } from "../utils/cloudinaryUpload.js";
 
 async function resolveActiveVendorContext(userId) {
   const vendor = await Vendor.findOne({ userId }).lean();
@@ -122,7 +124,14 @@ export async function getVendorProducts(req, res) {
       return res.status(ctx.errorStatus).json({ success: false, error: ctx.error });
     }
 
-    const products = await VendorProduct.find({ vendorId: ctx.vendor._id })
+    const filter = { vendorId: ctx.vendor._id };
+    if (req.query.phoneModelId) filter.phoneModelId = req.query.phoneModelId;
+    if (req.query.brandId) filter.phoneBrandId = req.query.brandId;
+
+    const products = await VendorProduct.find(filter)
+      .populate("phoneBrandId", "name logo")
+      .populate("phoneModelId", "name image brandId")
+      .populate("categoryId", "name")
       .sort({ createdAt: -1 })
       .lean();
 
@@ -180,11 +189,28 @@ async function resolveCategoryAndPhoneModel({ categoryId, category, phoneModelId
  */
 export async function getVendorCatalogOptions(req, res) {
   try {
-    const [categories, phoneModels, stickers] = await Promise.all([
+    const { brandId } = req.query || {};
+
+    const productModelIds = await Product.distinct("phoneModelId", { isActive: true });
+    const modelQuery = {
+      status: "active",
+      ...(productModelIds.length > 0 ? { _id: { $in: productModelIds } } : {}),
+    };
+    if (brandId) {
+      modelQuery.brandId = brandId;
+    }
+
+    const [categories, phoneModels, allBrands, allPhoneModels, stickers] = await Promise.all([
       Category.find({}).select("name").sort({ name: 1 }).lean(),
-      PhoneModel.find({ isActive: true })
-        .select("name brandId")
-        .populate("brandId", "name")
+      PhoneModel.find(modelQuery)
+        .select("name brandId image")
+        .populate("brandId", "name logo")
+        .sort({ name: 1 })
+        .lean(),
+      PhoneBrand.find({ status: "active" }).select("_id name logo").sort({ name: 1 }).lean(),
+      PhoneModel.find({ status: "active" })
+        .select("name brandId image")
+        .populate("brandId", "name logo")
         .sort({ name: 1 })
         .lean(),
       PhoneSticker.find({})
@@ -193,10 +219,26 @@ export async function getVendorCatalogOptions(req, res) {
         .lean(),
     ]);
 
+    const eligibleBrandIds = await PhoneModel.distinct("brandId", {
+      status: "active",
+      ...(productModelIds.length > 0 ? { _id: { $in: productModelIds } } : {}),
+    });
+
+    const brands = await PhoneBrand.find({
+      _id: { $in: eligibleBrandIds },
+      status: "active",
+    })
+      .select("_id name logo")
+      .sort({ name: 1 })
+      .lean();
+
     return res.status(200).json({
       success: true,
       categories,
+      brands,
+      allBrands,
       phoneModels,
+      allPhoneModels,
       stickers,
     });
   } catch (error) {
@@ -238,6 +280,89 @@ async function normalizeDeliverableSticker(raw) {
 }
 
 /**
+ * POST /api/vendor/upload-image
+ * Uploads a product or phone model image to Cloudinary and returns { url, publicId }.
+ */
+export async function uploadVendorImage(req, res) {
+  try {
+    const ctx = await resolveActiveVendorContext(req.user._id);
+    if (ctx.error) {
+      return res.status(ctx.errorStatus).json({ success: false, error: ctx.error });
+    }
+
+    const { fileData, folder = "apexguard/products" } = req.body || {};
+    if (!fileData || typeof fileData !== "string") {
+      return res.status(400).json({ success: false, error: "Image file data is required." });
+    }
+    if (fileData.length > 7_500_000) {
+      return res.status(400).json({ success: false, error: "Image must be under 5 MB." });
+    }
+
+    const safeFolder = folder === "apexguard/phone-models" ? "apexguard/phone-models" : "apexguard/products";
+    const uploaded = await uploadImageToCloudinary(fileData, { folder: safeFolder });
+
+    return res.status(200).json({
+      success: true,
+      url: uploaded.url,
+      publicId: uploaded.publicId,
+    });
+  } catch (error) {
+    console.error("uploadVendorImage error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      error: error.message || "Failed to upload image to Cloudinary",
+    });
+  }
+}
+
+/**
+ * POST /api/vendor/phone-models
+ * Allows an active verified vendor to add a PhoneModel under an existing PhoneBrand.
+ */
+export async function createVendorPhoneModel(req, res) {
+  try {
+    const ctx = await resolveActiveVendorContext(req.user._id);
+    if (ctx.error) {
+      return res.status(ctx.errorStatus).json({ success: false, error: ctx.error });
+    }
+
+    const { brandId, name, image = null, imagePublicId = null } = req.body || {};
+    if (!brandId || !name?.trim()) {
+      return res.status(400).json({ success: false, error: "Brand and model name are required." });
+    }
+
+    const brand = await PhoneBrand.findById(brandId).lean();
+    if (!brand) {
+      return res.status(404).json({ success: false, error: "Selected phone brand not found." });
+    }
+
+    const created = await PhoneModel.create({
+      brandId: brand._id,
+      name: name.trim(),
+      image: image ? String(image).trim() : null,
+      imagePublicId: imagePublicId ? String(imagePublicId).trim() : null,
+      status: "active",
+    });
+
+    const populated = await PhoneModel.findById(created._id)
+      .select("name brandId image imagePublicId")
+      .populate("brandId", "name logo")
+      .lean();
+
+    return res.status(201).json({ success: true, phoneModel: populated });
+  } catch (error) {
+    if (error?.code === 11000) {
+      return res.status(400).json({
+        success: false,
+        error: "This phone model already exists under the selected brand.",
+      });
+    }
+    console.error("createVendorPhoneModel error:", error);
+    return res.status(500).json({ success: false, error: "Failed to add phone model" });
+  }
+}
+
+/**
  * POST /vendor-dashboard/products
  */
 export async function createVendorProduct(req, res) {
@@ -269,8 +394,9 @@ export async function createVendorProduct(req, res) {
       phoneModelId = null,
       compatibleModels = [],
       wholesalePrice,
-      moq = 10,
+      moq = 1,
       images = [],
+      imagePublicIds = [],
       description = "",
       features = [],
       specifications = {},
@@ -300,6 +426,9 @@ export async function createVendorProduct(req, res) {
 
     const cleanedImages = Array.isArray(images)
       ? images.map((u) => String(u || "").trim()).filter(Boolean)
+      : [];
+    const cleanedPublicIds = Array.isArray(imagePublicIds)
+      ? imagePublicIds.map((id) => String(id || "").trim()).filter(Boolean)
       : [];
 
     if (cleanedImages.length > ctx.limits.imagesPerProduct) {
@@ -352,14 +481,16 @@ export async function createVendorProduct(req, res) {
       vendorId: ctx.vendor._id,
       userId: req.user._id,
       categoryId: categoryDoc._id,
+      phoneBrandId: phoneModelDoc.brandId || null,
       phoneModelId: phoneModelDoc._id,
       name: name.trim(),
       sku: normalizedSku,
       category: categoryDoc.name || category,
       compatibleModels: modelsList.length > 0 ? modelsList : [phoneModelDoc.name],
       wholesalePrice: Number(wholesalePrice),
-      moq: Math.max(1, Number(moq) || 10),
+      moq: Math.max(1, Number(moq) || 1),
       images: cleanedImages,
+      imagePublicIds: cleanedPublicIds,
       description: String(description || "").trim(),
       features: cleanedFeatures,
       specifications: cleanedSpecs,
@@ -383,6 +514,8 @@ export async function createVendorProduct(req, res) {
       description: product.description,
       price: product.wholesalePrice,
       image: cleanedImages[0] || "",
+      imagePublicId: cleanedPublicIds[0] || null,
+      imagePublicIds: cleanedPublicIds,
       features: cleanedFeatures,
       specifications: cleanedSpecs,
       finish: cleanedFinish,
@@ -440,7 +573,11 @@ export async function updateVendorProduct(req, res) {
     if (typeof body.sku === "string" && body.sku.trim()) update.sku = body.sku.trim().toUpperCase();
     if (typeof body.category === "string") update.category = body.category;
     if (body.categoryId) update.categoryId = body.categoryId;
-    if (body.phoneModelId) update.phoneModelId = body.phoneModelId;
+    if (body.phoneModelId) {
+      update.phoneModelId = body.phoneModelId;
+      const pm = await PhoneModel.findById(body.phoneModelId).select("brandId").lean();
+      if (pm?.brandId) update.phoneBrandId = pm.brandId;
+    }
     if (body.wholesalePrice !== undefined) {
       const price = Number(body.wholesalePrice);
       if (price <= 0) {
@@ -495,6 +632,9 @@ export async function updateVendorProduct(req, res) {
       }
       update.images = cleanedImages;
     }
+    if (Array.isArray(body.imagePublicIds)) {
+      update.imagePublicIds = body.imagePublicIds.map((id) => String(id || "").trim()).filter(Boolean);
+    }
 
     const product = await VendorProduct.findOneAndUpdate(
       { _id: id, vendorId: ctx.vendor._id },
@@ -513,6 +653,10 @@ export async function updateVendorProduct(req, res) {
       if (update.description !== undefined) storefrontUpdates.description = update.description;
       if (update.wholesalePrice !== undefined) storefrontUpdates.price = update.wholesalePrice;
       if (update.images !== undefined) storefrontUpdates.image = update.images[0] || "";
+      if (update.imagePublicIds !== undefined) {
+        storefrontUpdates.imagePublicIds = update.imagePublicIds;
+        storefrontUpdates.imagePublicId = update.imagePublicIds[0] || null;
+      }
       if (update.isActive !== undefined) storefrontUpdates.isActive = update.isActive;
       if (update.categoryId !== undefined) storefrontUpdates.categoryId = update.categoryId;
       if (update.phoneModelId !== undefined) storefrontUpdates.phoneModelId = update.phoneModelId;

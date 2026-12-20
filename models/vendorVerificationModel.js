@@ -9,6 +9,31 @@ const verificationDocumentSchema = new Schema(
   { _id: false }
 );
 
+const documentRequestSchema = new Schema(
+  {
+    documentName: { type: String, required: true, trim: true },
+    description: { type: String, required: true, trim: true },
+    requestedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    requestedAt: { type: Date, default: Date.now },
+    status: {
+      type: String,
+      enum: ["PENDING_SUBMISSION", "SUBMITTED", "UNDER_REVIEW", "APPROVED", "REJECTED"],
+      default: "PENDING_SUBMISSION",
+    },
+    uploadedDocument: {
+      name: { type: String, default: "" },
+      mimeType: { type: String, default: "" },
+      size: { type: Number, default: 0 },
+      urlOrData: { type: String, default: "" },
+      uploadedAt: { type: Date, default: null },
+    },
+    reviewedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    reviewedAt: { type: Date, default: null },
+    reviewNote: { type: String, default: "", trim: true },
+  },
+  { _id: true }
+);
+
 const vendorVerificationSchema = new Schema(
   {
     vendorId: {
@@ -56,6 +81,10 @@ const vendorVerificationSchema = new Schema(
       type: String,
       default: "",
       trim: true,
+    },
+    documentRequests: {
+      type: [documentRequestSchema],
+      default: [],
     },
     adminNotes: {
       type: String,
