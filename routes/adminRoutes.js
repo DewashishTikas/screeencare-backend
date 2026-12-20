@@ -30,6 +30,14 @@ import {
   reviewTechnicianApplication,
   deleteTechnicianApplication,
 } from "../controllers/technicianApplicationController.js";
+import {
+  getAdminCmsAll,
+  updateAdminCmsByKey,
+  resetAdminCmsByKey,
+  getAdminCareerApplications,
+  updateAdminCareerApplicationStatus,
+  deleteAdminCareerApplication,
+} from "../controllers/cmsController.js";
 import { validateUser } from "../middleware/validateUser.js";
 import { authorizeRoles } from "../middleware/authorizeRoles.js";
 
@@ -74,5 +82,13 @@ router.post("/offers", createAdminOffer);
 router.post("/offers/stickers", createAdminPhoneSticker);
 router.patch("/offers/:offerId/stickers", updateOfferStickers);
 router.patch("/offers/:offerId/action", controlAdminOffer);
+
+// CMS & Career Applications management
+router.get("/cms", getAdminCmsAll);
+router.put("/cms/:key", updateAdminCmsByKey);
+router.post("/cms/:key/reset", resetAdminCmsByKey);
+router.get("/career-applications", getAdminCareerApplications);
+router.patch("/career-applications/:id/status", updateAdminCareerApplicationStatus);
+router.delete("/career-applications/:id", deleteAdminCareerApplication);
 
 export default router;

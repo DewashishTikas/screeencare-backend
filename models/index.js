@@ -16,6 +16,8 @@ import Notification from "./notificationModel.js";
 import Offer from "./offerModel.js";
 import ProductReview from "./productReviewModel.js";
 import TechnicianRating from "./technicianRatingModel.js";
+import CmsContent from "./cmsContentModel.js";
+import CareerApplication from "./careerApplicationModel.js";
 
 export {
   User,
@@ -36,4 +38,6 @@ export {
   Offer,
   ProductReview,
   TechnicianRating,
+  CmsContent,
+  CareerApplication,
 };

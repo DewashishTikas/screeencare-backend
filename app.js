@@ -16,6 +16,7 @@ import businessRoutes from "./routes/businessRoutes.js"
 import decorateKitRoutes from "./routes/decorateKitRoutes.js"
 import offerRoutes from "./routes/offerRoutes.js"
 import technicianApplicationRoutes from "./routes/technicianApplicationRoutes.js"
+import cmsRoutes from "./routes/cmsRoutes.js"
 await connectDB()
 const app = express()
 app.set('trust proxy', true);
@@ -26,17 +27,40 @@ app.use(
     },
   })
 )
-const whiteList = [...JSON.parse(process.env.FRONTEND_URL.replace(/'/g, '"')), "http://localhost:5173"]
+const whiteList = [
+  ...JSON.parse(process.env.FRONTEND_URL.replace(/'/g, '"')),
+  "http://localhost:5173",
+  "http://localhost:3000",
+]
+
+function isAllowedOrigin(origin) {
+  if (!origin) return true;
+  if (whiteList.includes(origin)) return true;
+  try {
+    const { protocol, hostname } = new URL(origin);
+    if (protocol !== "http:" && protocol !== "https:") return false;
+    if (
+      hostname === "apexguard.cv" ||
+      hostname.endsWith(".apexguard.cv") ||
+      hostname === "localhost" ||
+      hostname.endsWith(".localhost") ||
+      hostname === "127.0.0.1"
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 app.use(cors({
   origin: function (origin, callback) {
-    if (!origin) return callback(null, true);
-
-    if (whiteList.includes(origin)) {
+    if (isAllowedOrigin(origin)) {
       callback(null, true);
     } else {
       callback(new Error("Not allowed by CORS"));
     }
-
   },
   credentials: true,
 }))
@@ -70,6 +94,7 @@ app.use("/business", businessRoutes)
 app.use("/decorate-kits", decorateKitRoutes)
 app.use("/offers", offerRoutes)
 app.use("/technician-applications", technicianApplicationRoutes)
+app.use("/cms", cmsRoutes)
 
 app.listen(process.env.PORT, () => {
   console.log(`Listening at port ${process.env.PORT}`);
