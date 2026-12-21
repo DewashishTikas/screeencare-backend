@@ -105,7 +105,11 @@ app.use("/vendor-dashboard", vendorDashboardRoutes)
 app.use("/api/vendor", vendorRoutes)
 app.use("/vendor", vendorRoutes)
 
-app.listen(process.env.PORT, () => {
-  console.log(`Listening at port ${process.env.PORT}`);
-})
+if (!process.env.AWS_LAMBDA_FUNCTION_NAME) {
+  app.listen(process.env.PORT, () => {
+    console.log(`Listening at port ${process.env.PORT}`);
+  });
+}
+
+export default app;
 
