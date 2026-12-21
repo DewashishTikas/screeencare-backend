@@ -14,6 +14,8 @@ import {
   createProduct,
   updateProduct,
   deleteProduct,
+  approveAdminProduct,
+  rejectAdminProduct,
   getInventory,
   updateInventory,
   removeInventoryStock,
@@ -90,6 +92,8 @@ router.post("/catalog/models", createPhoneModel);
 router.get("/catalog/products", getAdminProducts);
 router.post("/catalog/products", createProduct);
 router.patch("/catalog/products/:productId", updateProduct);
+router.patch("/catalog/products/:productId/approve", approveAdminProduct);
+router.patch("/catalog/products/:productId/reject", rejectAdminProduct);
 router.delete("/catalog/products/:productId", deleteProduct);
 
 // Inventory endpoints

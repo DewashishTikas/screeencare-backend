@@ -4,7 +4,7 @@ const resend = new Resend(process.env.RESEND);
 
 export const sendOTPEmail = async ({ userEmail, subject, otp }) => {
     const { data, error } = await resend.emails.send({
-        from: 'Acme <contact@myfilespace.xyz>',
+        from: 'Apexguard <otp@apexguard.cv>',
         to: userEmail,
         subject,
         html: `<body style="margin:0; padding:0; font-family: Arial, sans-serif; background:#f4f6f8;">
@@ -36,7 +36,7 @@ export const sendOTPEmail = async ({ userEmail, subject, otp }) => {
                 border-radius:8px;
                 display:inline-block;
               ">
-                123456
+                ${otp}
               </div>
             </td>
           </tr>
@@ -62,8 +62,9 @@ export const sendOTPEmail = async ({ userEmail, subject, otp }) => {
     });
 
     if (error) {
-        return console.error({ error });
+        console.error('Resend OTP email error:', error);
+        throw new Error(error.message || 'Failed to send OTP email');
     }
 
-    console.log({ data });
+    return data;
 }

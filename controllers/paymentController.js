@@ -23,6 +23,91 @@ import {
   reserveOfferSlotForOrder,
   claimOfferOnPaymentVerified,
 } from "../utils/firstTenStickerOfferService.js";
+import OTP from "../models/OTPModel.js";
+import { sendOTPEmail } from "../utils/sendingEmail.js";
+import { issueDeliveryOtpForOrder } from "../utils/deliveryOtpService.js";
+
+/**
+ * POST /payments/send-otp
+ * Sends a 6-digit email OTP to the authenticated user before initiating payment
+ */
+export async function sendPaymentOTP(req, res) {
+  try {
+    const email = String(req.user?.email || "").trim().toLowerCase();
+    if (!email) {
+      return res.status(400).json({ success: false, error: "Authenticated user email is required." });
+    }
+
+    const otp = Math.floor(100000 + Math.random() * 900000);
+    const expiresAt = new Date(Date.now() + 1000 * 60 * 5);
+
+    await OTP.findOneAndUpdate(
+      { email },
+      { $set: { email, otp, expiresAt } },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+
+    await sendOTPEmail({
+      userEmail: email,
+      subject: "ApexGuard Payment Verification OTP",
+      otp,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Payment verification OTP sent to your email.",
+      email,
+    });
+  } catch (error) {
+    console.error("sendPaymentOTP error:", error);
+    return res.status(500).json({
+      success: false,
+      error: error.message || "Failed to send payment verification OTP.",
+    });
+  }
+}
+
+/**
+ * POST /payments/verify-otp
+ * Verifies the 6-digit email OTP before proceeding to payment
+ */
+export async function verifyPaymentOTP(req, res) {
+  try {
+    const email = String(req.user?.email || "").trim().toLowerCase();
+    const rawOtp = String(req.body?.otp || "").trim();
+
+    if (!email) {
+      return res.status(400).json({ success: false, error: "Authenticated user email is required." });
+    }
+    if (!/^\d{6}$/.test(rawOtp)) {
+      return res.status(400).json({ success: false, error: "Please enter a valid 6-digit OTP." });
+    }
+
+    const record = await OTP.findOne({ email }).lean();
+    if (!record || new Date(record.expiresAt) < new Date()) {
+      return res.status(400).json({
+        success: false,
+        error: "OTP expired or not found. Please request a new OTP.",
+      });
+    }
+    if (Number(record.otp) !== Number(rawOtp)) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid OTP. Please check and try again.",
+      });
+    }
+
+    await OTP.deleteOne({ email });
+    return res.status(200).json({
+      success: true,
+      verified: true,
+      message: "OTP verified.",
+    });
+  } catch (error) {
+    console.error("verifyPaymentOTP error:", error);
+    return res.status(500).json({ success: false, error: "Failed to verify OTP." });
+  }
+}
 
 /**
  * Helper to call Razorpay Orders API using native fetch
@@ -589,7 +674,9 @@ export async function verifyPayment(req, res) {
       notes: `Payment completed via Razorpay. Payment ID: ${razorpay_payment_id}`,
     });
 
-    // 8. Trigger confirmation notification
+    // 8. Trigger confirmation notification & send delivery OTP for consumer orders
+    await issueDeliveryOtpForOrder(order);
+
     await Notification.create({
       userId,
       type: "order_confirmed",

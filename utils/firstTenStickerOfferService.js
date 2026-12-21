@@ -103,18 +103,9 @@ export async function evaluateCartOfferEligibility({ items = [], userId = null }
   );
   const insufficientStock = availableStickerStock <= 0;
 
-  let missingCategory = null;
-  if (hasTemperedGlass && !hasFlipCover) missingCategory = "Flip Cover";
-  if (!hasTemperedGlass && hasFlipCover) missingCategory = "Tempered Glass";
-
+  const missingCategory = null;
   const isActive = Boolean(offer.isActive && offer.status === "active");
-  const eligible =
-    isActive &&
-    bothPresent &&
-    !exhausted &&
-    !alreadyClaimed &&
-    !insufficientStock &&
-    remainingSlots > 0;
+  const eligible = false;
 
   const sticker = await PhoneSticker.findOne().sort({ createdAt: 1 }).lean();
 

@@ -6,6 +6,7 @@ import {
   outForDelivery,
   completeOrder,
   cancelWithReason,
+  resendDeliveryOTP,
   getTechnicianEarnings,
   getTechnicianProfile,
   updateTechnicianProfile,
@@ -41,6 +42,9 @@ router.patch("/orders/:orderId/pickup", pickupOrder);
 
 // State change: Mark order as out for delivery
 router.patch("/orders/:orderId/out-for-delivery", outForDelivery);
+
+// Resend consumer delivery OTP
+router.post("/orders/:orderId/resend-otp", resendDeliveryOTP);
 
 // Order Completed endpoint
 router.patch("/orders/:orderId/complete", completeOrder);

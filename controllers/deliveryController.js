@@ -10,6 +10,7 @@ import {
   sendCustomerOrderStatusWhatsApp,
   sendCustomerRatingWhatsApp,
 } from "../utils/whatsappService.js";
+import { issueDeliveryOtpForOrder } from "../utils/deliveryOtpService.js";
 
 /**
  * POST /delivery/assign
@@ -246,6 +247,9 @@ export async function pickupOrder(req, res) {
       metadata: { orderId: order._id, pickupTime: now },
     });
 
+    // Ensure consumer order has a delivery OTP sent to customer
+    await issueDeliveryOtpForOrder(order);
+
     // Send Meta WhatsApp to customer
     await sendCustomerOrderStatusWhatsApp({
       customerPhone: order.shippingAddress.phone,
@@ -329,6 +333,9 @@ export async function outForDelivery(req, res) {
       metadata: { orderId: order._id, outForDeliveryTime: now },
     });
 
+    // Ensure consumer order has a delivery OTP sent to customer
+    await issueDeliveryOtpForOrder(order);
+
     // Send Meta WhatsApp to customer
     await sendCustomerOrderStatusWhatsApp({
       customerPhone: order.shippingAddress.phone,
@@ -356,6 +363,42 @@ export async function outForDelivery(req, res) {
 }
 
 /**
+ * POST /delivery/orders/:orderId/resend-otp
+ * Resends the 6-digit delivery verification OTP to the consumer customer's email
+ */
+export async function resendDeliveryOTP(req, res) {
+  try {
+    const partnerId = req.user._id;
+    const { orderId } = req.params;
+
+    const filter = req.user.role === "admin"
+      ? { _id: orderId }
+      : { _id: orderId, assignedDeliveryPartnerId: partnerId };
+
+    const order = await Order.findOne(filter);
+    if (!order) {
+      return res.status(404).json({ success: false, error: "Assigned order not found" });
+    }
+    if (order.customerType !== "consumer") {
+      return res.status(400).json({ success: false, error: "Delivery OTP applies only to consumer orders." });
+    }
+
+    const otp = await issueDeliveryOtpForOrder(order, { forceRegenerate: true });
+    if (!otp) {
+      return res.status(500).json({ success: false, error: "Failed to send delivery OTP to customer." });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Delivery OTP resent to customer's email.",
+    });
+  } catch (error) {
+    console.error("Error in resendDeliveryOTP:", error);
+    return res.status(500).json({ success: false, error: "Internal server error" });
+  }
+}
+
+/**
  * PATCH /delivery/orders/:orderId/complete
  * Order Completed Endpoint: Mark order as delivered / service completed
  */
@@ -363,7 +406,7 @@ export async function completeOrder(req, res) {
   try {
     const partnerId = req.user._id;
     const { orderId } = req.params;
-    const { notes, podProof } = req.body;
+    const { notes, podProof, otp } = req.body || {};
 
     const filter = req.user.role === "admin"
       ? { _id: orderId }
@@ -389,6 +432,23 @@ export async function completeOrder(req, res) {
       });
     }
 
+    const existingDelivery = await Delivery.findOne({ orderId: order._id }).lean();
+    if (order.customerType === "consumer") {
+      const providedOtp = String(otp || "").trim();
+      if (!/^\d{6}$/.test(providedOtp)) {
+        return res.status(400).json({
+          success: false,
+          error: "Please enter the 6-digit delivery OTP from the customer before completing the order.",
+        });
+      }
+      if (!existingDelivery?.deliveryOtp || String(existingDelivery.deliveryOtp) !== providedOtp) {
+        return res.status(400).json({
+          success: false,
+          error: "Invalid delivery OTP. Please ask the customer for the 6-digit OTP sent to their email.",
+        });
+      }
+    }
+
     const now = new Date();
 
     const delivery = await Delivery.findOneAndUpdate(
@@ -396,6 +456,7 @@ export async function completeOrder(req, res) {
       {
         deliveredTime: now,
         deliveryStatus: "delivered",
+        ...(order.customerType === "consumer" ? { deliveryOtpVerifiedAt: now } : {}),
         deliveryNotes: notes || (podProof ? `Delivered with POD: ${podProof}` : "Order delivered successfully"),
       },
       { upsert: true, new: true }
@@ -426,6 +487,9 @@ export async function completeOrder(req, res) {
       channel: "email",
       metadata: { orderId: order._id, deliveredTime: now },
     });
+
+    // Ensure consumer order has a delivery OTP sent to customer
+    await issueDeliveryOtpForOrder(order);
 
     // Send Meta WhatsApp to customer (delivery confirmation + rating link)
     await sendCustomerOrderStatusWhatsApp({
@@ -562,6 +626,9 @@ export async function cancelWithReason(req, res) {
       channel: "email",
       metadata: { orderId: order._id, reason: formattedReason, cancelledAt: now },
     });
+
+    // Ensure consumer order has a delivery OTP sent to customer
+    await issueDeliveryOtpForOrder(order);
 
     // Send Meta WhatsApp to customer
     await sendCustomerOrderStatusWhatsApp({

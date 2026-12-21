@@ -10,7 +10,7 @@ const otpSchema = new Schema({
     },
     expiresAt: {
         type: Date,
-        default: new Date(Date.now() + 1000 * 60 * 15),
+        default: () => new Date(Date.now() + 1000 * 60 * 5),
         expires: 0
     },
     otp: {

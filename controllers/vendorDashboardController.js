@@ -2,15 +2,16 @@ import {
   Vendor,
   SubscriptionPlan,
   VendorSubscription,
-  VendorProduct,
   VendorOrder,
   Order,
+  Offer,
   OfferClaim,
   Product,
   Inventory,
   Category,
   PhoneBrand,
   PhoneModel,
+  ProductAuditLog,
 } from "../models/index.js";
 import { PhoneSticker } from "../models/offerModel.js";
 import { getOrCreateFirstTenOffer } from "../utils/firstTenStickerOfferService.js";
@@ -54,6 +55,18 @@ async function resolveActiveVendorContext(userId) {
   return { vendor, subscription, plan, limits, entitlements };
 }
 
+function formatVendorProduct(p, inv = null) {
+  return {
+    ...p,
+    wholesalePrice: p.price,
+    category: p.categoryId?.name || p.category || "",
+    images: Array.isArray(p.images) && p.images.length > 0 ? p.images : p.image ? [p.image] : [],
+    stockQuantity: inv ? inv.quantity : 0,
+    availableQuantity: inv ? inv.availableQuantity : 0,
+    lowStockThreshold: inv ? inv.lowStockThreshold : 10,
+  };
+}
+
 /**
  * GET /vendor-dashboard/overview
  */
@@ -65,22 +78,26 @@ export async function getVendorDashboardOverview(req, res) {
     }
 
     const { vendor, subscription, plan, limits, entitlements } = ctx;
-    const [products, orders] = await Promise.all([
-      VendorProduct.find({ vendorId: vendor._id }).lean(),
+    const [products, inventories, orders] = await Promise.all([
+      Product.find({ vendorId: vendor._id, isDeleted: { $ne: true } }).lean(),
+      Inventory.find({ vendorId: vendor._id }).lean(),
       VendorOrder.find({ vendorId: vendor._id }).sort({ createdAt: -1 }).limit(50).lean(),
     ]);
 
-    const approvedProducts = products.filter((p) => p.approvalStatus === "approved").length;
-    const pendingProducts = products.filter((p) => p.approvalStatus === "pending").length;
-    const rejectedProducts = products.filter((p) => p.approvalStatus === "rejected").length;
+    const invMap = new Map(inventories.map((i) => [String(i.productId), i]));
+    const enriched = products.map((p) => formatVendorProduct(p, invMap.get(String(p._id))));
+
+    const approvedProducts = enriched.filter((p) => p.approvalStatus === "approved" || !p.approvalStatus).length;
+    const pendingProducts = enriched.filter((p) => p.approvalStatus === "pending_approval").length;
+    const rejectedProducts = enriched.filter((p) => p.approvalStatus === "rejected").length;
     const activeListingCount = approvedProducts + pendingProducts;
-    const lowStockCount = products.filter(
-      (p) => p.approvalStatus !== "archived" && (p.stockQuantity || 0) <= (p.lowStockThreshold || 10)
+    const lowStockCount = enriched.filter(
+      (p) => p.isActive !== false && (p.stockQuantity || 0) <= (p.lowStockThreshold || 10)
     ).length;
     const pendingOrdersCount = orders.filter(
       (o) => o.status === "pending" || o.status === "confirmed" || o.status === "packed"
     ).length;
-    const totalStockUnits = products.reduce((sum, p) => sum + (Number(p.stockQuantity) || 0), 0);
+    const totalStockUnits = enriched.reduce((sum, p) => sum + (Number(p.stockQuantity) || 0), 0);
     const totalOrderRevenue = orders
       .filter((o) => o.status !== "cancelled")
       .reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0);
@@ -94,7 +111,7 @@ export async function getVendorDashboardOverview(req, res) {
       entitlements,
       kpis: {
         productCount: activeListingCount,
-        totalProducts: products.length,
+        totalProducts: enriched.length,
         approvedProducts,
         pendingProducts,
         rejectedProducts,
@@ -124,20 +141,30 @@ export async function getVendorProducts(req, res) {
       return res.status(ctx.errorStatus).json({ success: false, error: ctx.error });
     }
 
-    const filter = { vendorId: ctx.vendor._id };
+    const filter = { vendorId: ctx.vendor._id, isDeleted: { $ne: true } };
     if (req.query.phoneModelId) filter.phoneModelId = req.query.phoneModelId;
     if (req.query.brandId) filter.phoneBrandId = req.query.brandId;
 
-    const products = await VendorProduct.find(filter)
-      .populate("phoneBrandId", "name logo")
-      .populate("phoneModelId", "name image brandId")
-      .populate("categoryId", "name")
-      .sort({ createdAt: -1 })
-      .lean();
+    const [products, inventories] = await Promise.all([
+      Product.find(filter)
+        .populate("phoneBrandId", "name")
+        .populate({
+          path: "phoneModelId",
+          select: "name image brandId",
+          populate: { path: "brandId", select: "name" },
+        })
+        .populate("categoryId", "name")
+        .sort({ createdAt: -1 })
+        .lean(),
+      Inventory.find({ vendorId: ctx.vendor._id }).lean(),
+    ]);
+
+    const invMap = new Map(inventories.map((i) => [String(i.productId), i]));
+    const formatted = products.map((p) => formatVendorProduct(p, invMap.get(String(p._id))));
 
     return res.status(200).json({
       success: true,
-      products,
+      products: formatted,
       limits: ctx.limits,
     });
   } catch (error) {
@@ -191,6 +218,27 @@ export async function getVendorCatalogOptions(req, res) {
   try {
     const { brandId } = req.query || {};
 
+    const activeOffer = await Offer.findOne({
+      isActive: true,
+      status: { $ne: "inactive" },
+    })
+      .select("_id title badge offerType isActive")
+      .lean();
+
+    if (activeOffer) {
+      await Category.findOneAndUpdate(
+        { name: { $regex: /^sticker$/i } },
+        {
+          $setOnInsert: {
+            name: "Sticker",
+            description: "Promotional and decorative phone stickers",
+            status: "active",
+          },
+        },
+        { upsert: true, new: true }
+      ).catch(() => {});
+    }
+
     const productModelIds = await Product.distinct("phoneModelId", { isActive: true });
     const modelQuery = {
       status: "active",
@@ -200,17 +248,17 @@ export async function getVendorCatalogOptions(req, res) {
       modelQuery.brandId = brandId;
     }
 
-    const [categories, phoneModels, allBrands, allPhoneModels, stickers] = await Promise.all([
+    const [rawCategories, phoneModels, allBrands, allPhoneModels, stickers] = await Promise.all([
       Category.find({}).select("name").sort({ name: 1 }).lean(),
       PhoneModel.find(modelQuery)
         .select("name brandId image")
         .populate("brandId", "name logo")
         .sort({ name: 1 })
         .lean(),
-      PhoneBrand.find({ status: "active" }).select("_id name logo").sort({ name: 1 }).lean(),
-      PhoneModel.find({ status: "active" })
-        .select("name brandId image")
-        .populate("brandId", "name logo")
+      PhoneBrand.find({ status: { $in: ["active", "pending"] } }).select("_id name status").sort({ name: 1 }).lean(),
+      PhoneModel.find({ status: { $in: ["active", "pending"] } })
+        .select("name brandId image status")
+        .populate("brandId", "name")
         .sort({ name: 1 })
         .lean(),
       PhoneSticker.find({})
@@ -220,22 +268,27 @@ export async function getVendorCatalogOptions(req, res) {
     ]);
 
     const eligibleBrandIds = await PhoneModel.distinct("brandId", {
-      status: "active",
-      ...(productModelIds.length > 0 ? { _id: { $in: productModelIds } } : {}),
+      status: { $in: ["active", "pending"] },
     });
 
     const brands = await PhoneBrand.find({
       _id: { $in: eligibleBrandIds },
-      status: "active",
+      status: { $in: ["active", "pending"] },
     })
-      .select("_id name logo")
+      .select("_id name status")
       .sort({ name: 1 })
       .lean();
 
+    const categories = activeOffer
+      ? rawCategories
+      : rawCategories.filter((c) => !/^sticker$/i.test(String(c.name || "").trim()));
+
     return res.status(200).json({
       success: true,
+      hasActiveOffer: Boolean(activeOffer),
+      activeOffer: activeOffer || null,
       categories,
-      brands,
+      brands: allBrands,
       allBrands,
       phoneModels,
       allPhoneModels,
@@ -298,7 +351,12 @@ export async function uploadVendorImage(req, res) {
       return res.status(400).json({ success: false, error: "Image must be under 5 MB." });
     }
 
-    const safeFolder = folder === "apexguard/phone-models" ? "apexguard/phone-models" : "apexguard/products";
+    const safeFolder =
+      folder === "apexguard/phone-models"
+        ? "apexguard/phone-models"
+        : folder === "apexguard/stickers"
+          ? "apexguard/stickers"
+          : "apexguard/products";
     const uploaded = await uploadImageToCloudinary(fileData, { folder: safeFolder });
 
     return res.status(200).json({
@@ -380,6 +438,7 @@ export async function createVendorPhoneModel(req, res) {
 
     const created = await PhoneModel.create({
       brandId: brand._id,
+      vendorId: ctx.vendor._id,
       name: name.trim(),
       image: image ? String(image).trim() : null,
       imagePublicId: imagePublicId ? String(imagePublicId).trim() : null,
@@ -405,6 +464,63 @@ export async function createVendorPhoneModel(req, res) {
 }
 
 /**
+ * POST /api/vendor/stickers
+ * Allows an active verified vendor to add a sticker when an offer is currently active.
+ */
+export async function createVendorSticker(req, res) {
+  try {
+    const ctx = await resolveActiveVendorContext(req.user._id);
+    if (ctx.error) {
+      return res.status(ctx.errorStatus).json({ success: false, error: ctx.error });
+    }
+
+    const activeOffer = await Offer.findOne({
+      isActive: true,
+      status: { $ne: "inactive" },
+    });
+    if (!activeOffer) {
+      return res.status(403).json({
+        success: false,
+        error: "Adding stickers is only available when an offer is active.",
+      });
+    }
+
+    const {
+      name,
+      sku = "",
+      image = "",
+      colour = "",
+      theme = "",
+      pattern = "",
+      no_of_sticker = 1,
+    } = req.body || {};
+
+    if (!name?.trim()) {
+      return res.status(400).json({ success: false, error: "Sticker name is required." });
+    }
+
+    const sticker = await PhoneSticker.create({
+      name: name.trim(),
+      sku: String(sku || "").trim().toUpperCase(),
+      image: String(image || "").trim(),
+      colour: String(colour || "").trim(),
+      theme: String(theme || "").trim(),
+      pattern: String(pattern || "").trim(),
+      no_of_sticker: Math.max(1, Number(no_of_sticker) || 1),
+    });
+
+    activeOffer.stickers.push(sticker.toObject());
+    activeOffer.stickerIds.push(sticker._id);
+    await activeOffer.save();
+
+    return res.status(201).json({ success: true, sticker });
+  } catch (error) {
+    console.error("createVendorSticker error:", error);
+    return res.status(500).json({ success: false, error: "Failed to add sticker" });
+  }
+}
+
+/**
  * POST /vendor-dashboard/products
  */
 export async function createVendorProduct(req, res) {
@@ -414,9 +530,10 @@ export async function createVendorProduct(req, res) {
       return res.status(ctx.errorStatus).json({ success: false, error: ctx.error });
     }
 
-    const currentCount = await VendorProduct.countDocuments({
+    const currentCount = await Product.countDocuments({
       vendorId: ctx.vendor._id,
-      approvalStatus: { $in: ["pending", "approved"] },
+      isDeleted: { $ne: true },
+      approvalStatus: { $in: ["pending_approval", "approved", null] },
     });
     if (currentCount >= ctx.limits.products) {
       return res.status(403).json({
@@ -519,43 +636,19 @@ export async function createVendorProduct(req, res) {
       : [];
     const normalizedSticker = await normalizeDeliverableSticker(deliverableSticker);
 
-    const product = await VendorProduct.create({
-      vendorId: ctx.vendor._id,
-      userId: req.user._id,
+    const storefrontProduct = await Product.create({
       categoryId: categoryDoc._id,
       phoneBrandId: phoneModelDoc.brandId || null,
       phoneModelId: phoneModelDoc._id,
+      compatibleModels: modelsList.length > 0 ? modelsList : [phoneModelDoc.name],
+      vendorId: ctx.vendor._id,
       name: name.trim(),
       sku: normalizedSku,
-      category: categoryDoc.name || category,
-      compatibleModels: modelsList.length > 0 ? modelsList : [phoneModelDoc.name],
-      wholesalePrice: Number(wholesalePrice),
-      moq: Math.max(1, Number(moq) || 1),
-      images: cleanedImages,
-      imagePublicIds: cleanedPublicIds,
       description: String(description || "").trim(),
-      features: cleanedFeatures,
-      specifications: cleanedSpecs,
-      finish: cleanedFinish,
-      theme: cleanedTheme,
-      kitItems: cleanedKitItems,
-      deliverableSticker: normalizedSticker,
-      stockQuantity: qty,
-      lowStockThreshold: threshold,
-      approvalStatus: "approved",
-      priorityApproval: Boolean(ctx.plan?.features?.priorityApproval),
-    });
-
-    const storefrontProduct = await Product.create({
-      categoryId: categoryDoc._id,
-      phoneModelId: phoneModelDoc._id,
-      vendorId: ctx.vendor._id,
-      vendorProductId: product._id,
-      name: product.name,
-      sku: product.sku,
-      description: product.description,
-      price: product.wholesalePrice,
+      price: Number(wholesalePrice),
+      mrp: req.body?.mrp ? Number(req.body.mrp) : null,
       image: cleanedImages[0] || "",
+      images: cleanedImages,
       imagePublicId: cleanedPublicIds[0] || null,
       imagePublicIds: cleanedPublicIds,
       features: cleanedFeatures,
@@ -564,7 +657,9 @@ export async function createVendorProduct(req, res) {
       theme: cleanedTheme,
       kitItems: cleanedKitItems,
       deliverableSticker: normalizedSticker,
+      approvalStatus: "approved",
       isActive: true,
+      isDeleted: false,
     });
 
     const inventory = await Inventory.create({
@@ -576,13 +671,23 @@ export async function createVendorProduct(req, res) {
       lowStockThreshold: threshold,
     });
 
-    product.productId = storefrontProduct._id;
-    await product.save();
+    await ProductAuditLog.create({
+      productId: storefrontProduct._id,
+      actorId: req.user._id,
+      actorRole: "vendor",
+      action: "CREATED",
+      newValues: { sku: storefrontProduct.sku, name: storefrontProduct.name, price: storefrontProduct.price },
+    });
+
+    const populated = await Product.findById(storefrontProduct._id)
+      .populate("phoneBrandId", "name")
+      .populate("phoneModelId", "name image brandId")
+      .populate("categoryId", "name")
+      .lean();
 
     return res.status(201).json({
       success: true,
-      product,
-      storefrontProduct,
+      product: formatVendorProduct(populated, inventory.toObject()),
       stock: inventory,
     });
   } catch (error) {
@@ -623,37 +728,19 @@ export async function updateVendorProduct(req, res) {
     if (body.wholesalePrice !== undefined) {
       const price = Number(body.wholesalePrice);
       if (price <= 0) {
-        return res.status(400).json({ success: false, error: "Wholesale price must be positive." });
+        return res.status(400).json({ success: false, error: "Price must be positive." });
       }
-      update.wholesalePrice = price;
+      update.price = price;
     }
-    if (body.moq !== undefined) update.moq = Math.max(1, Number(body.moq) || 1);
+    if (body.mrp !== undefined) {
+      update.mrp = body.mrp ? Math.max(0, Number(body.mrp)) : null;
+    }
     if (typeof body.description === "string") update.description = body.description.trim();
     if (Array.isArray(body.features)) {
       update.features = body.features.map((f) => String(f || "").trim()).filter(Boolean);
     }
     if (body.specifications && typeof body.specifications === "object" && !Array.isArray(body.specifications)) {
       update.specifications = body.specifications;
-    }
-    if (body.finish !== undefined) {
-      update.finish = ["matte", "glossy", "carbon", "metallic", "custom"].includes(body.finish)
-        ? body.finish
-        : null;
-    }
-    if (body.theme !== undefined) {
-      update.theme = body.theme ? String(body.theme).trim() : null;
-    }
-    if (Array.isArray(body.kitItems)) {
-      update.kitItems = body.kitItems.map((k) => String(k || "").trim()).filter(Boolean);
-    }
-    if (body.deliverableSticker !== undefined) {
-      update.deliverableSticker = await normalizeDeliverableSticker(body.deliverableSticker);
-    }
-    if (body.stockQuantity !== undefined) {
-      update.stockQuantity = Math.max(0, Number(body.stockQuantity) || 0);
-    }
-    if (body.lowStockThreshold !== undefined) {
-      update.lowStockThreshold = Math.max(0, Number(body.lowStockThreshold) || 0);
     }
     if (typeof body.isActive === "boolean") update.isActive = body.isActive;
     if (body.compatibleModels !== undefined) {
@@ -673,61 +760,54 @@ export async function updateVendorProduct(req, res) {
         });
       }
       update.images = cleanedImages;
+      update.image = cleanedImages[0] || "";
     }
     if (Array.isArray(body.imagePublicIds)) {
-      update.imagePublicIds = body.imagePublicIds.map((id) => String(id || "").trim()).filter(Boolean);
+      const cleanedIds = body.imagePublicIds.map((pid) => String(pid || "").trim()).filter(Boolean);
+      update.imagePublicIds = cleanedIds;
+      update.imagePublicId = cleanedIds[0] || null;
     }
 
-    const product = await VendorProduct.findOneAndUpdate(
-      { _id: id, vendorId: ctx.vendor._id },
+    const updatedProduct = await Product.findOneAndUpdate(
+      { _id: id, vendorId: ctx.vendor._id, isDeleted: { $ne: true } },
       { $set: update },
       { new: true, runValidators: true }
-    ).lean();
+    )
+      .populate("phoneBrandId", "name")
+      .populate("phoneModelId", "name image brandId")
+      .populate("categoryId", "name")
+      .lean();
 
-    if (!product) {
+    if (!updatedProduct) {
       return res.status(404).json({ success: false, error: "Product not found." });
     }
 
-    if (product.productId) {
-      const storefrontUpdates = {};
-      if (update.name !== undefined) storefrontUpdates.name = update.name;
-      if (update.sku !== undefined) storefrontUpdates.sku = update.sku;
-      if (update.description !== undefined) storefrontUpdates.description = update.description;
-      if (update.wholesalePrice !== undefined) storefrontUpdates.price = update.wholesalePrice;
-      if (update.images !== undefined) storefrontUpdates.image = update.images[0] || "";
-      if (update.imagePublicIds !== undefined) {
-        storefrontUpdates.imagePublicIds = update.imagePublicIds;
-        storefrontUpdates.imagePublicId = update.imagePublicIds[0] || null;
+    let inv = await Inventory.findOne({ productId: updatedProduct._id });
+    if (!inv && (body.stockQuantity !== undefined || body.lowStockThreshold !== undefined)) {
+      inv = new Inventory({ productId: updatedProduct._id, vendorId: ctx.vendor._id, quantity: 0 });
+    }
+    if (inv && (body.stockQuantity !== undefined || body.lowStockThreshold !== undefined)) {
+      if (body.stockQuantity !== undefined) {
+        inv.quantity = Math.max(inv.reservedQuantity || 0, Number(body.stockQuantity) || 0);
       }
-      if (update.isActive !== undefined) storefrontUpdates.isActive = update.isActive;
-      if (update.categoryId !== undefined) storefrontUpdates.categoryId = update.categoryId;
-      if (update.phoneModelId !== undefined) storefrontUpdates.phoneModelId = update.phoneModelId;
-      if (update.features !== undefined) storefrontUpdates.features = update.features;
-      if (update.specifications !== undefined) storefrontUpdates.specifications = update.specifications;
-      if (update.finish !== undefined) storefrontUpdates.finish = update.finish;
-      if (update.theme !== undefined) storefrontUpdates.theme = update.theme;
-      if (update.kitItems !== undefined) storefrontUpdates.kitItems = update.kitItems;
-      if (update.deliverableSticker !== undefined) storefrontUpdates.deliverableSticker = update.deliverableSticker;
-
-      if (Object.keys(storefrontUpdates).length > 0) {
-        await Product.findByIdAndUpdate(product.productId, { $set: storefrontUpdates });
+      if (body.lowStockThreshold !== undefined) {
+        inv.lowStockThreshold = Math.max(0, Number(body.lowStockThreshold) || 0);
       }
-
-      if (update.stockQuantity !== undefined || update.lowStockThreshold !== undefined) {
-        const inv = await Inventory.findOne({ productId: product.productId });
-        if (inv) {
-          if (update.stockQuantity !== undefined) {
-            inv.quantity = Math.max(inv.reservedQuantity || 0, update.stockQuantity);
-          }
-          if (update.lowStockThreshold !== undefined) {
-            inv.lowStockThreshold = update.lowStockThreshold;
-          }
-          await inv.save();
-        }
-      }
+      await inv.save();
     }
 
-    return res.status(200).json({ success: true, product });
+    await ProductAuditLog.create({
+      productId: updatedProduct._id,
+      actorId: req.user._id,
+      actorRole: "vendor",
+      action: "UPDATED",
+      newValues: update,
+    });
+
+    return res.status(200).json({
+      success: true,
+      product: formatVendorProduct(updatedProduct, inv ? inv.toObject() : null),
+    });
   } catch (error) {
     console.error("updateVendorProduct error:", error);
     return res.status(500).json({ success: false, error: "Failed to update product" });
@@ -744,22 +824,30 @@ export async function deleteVendorProduct(req, res) {
       return res.status(ctx.errorStatus).json({ success: false, error: ctx.error });
     }
 
-    const deleted = await VendorProduct.findOneAndDelete({
-      _id: req.params.id,
-      vendorId: ctx.vendor._id,
-    }).lean();
+    const deleted = await Product.findOneAndUpdate(
+      { _id: req.params.id, vendorId: ctx.vendor._id, isDeleted: { $ne: true } },
+      {
+        $set: {
+          isDeleted: true,
+          isActive: false,
+          deletedAt: new Date(),
+          deletedBy: req.user._id,
+        },
+      },
+      { new: true }
+    ).lean();
 
     if (!deleted) {
       return res.status(404).json({ success: false, error: "Product not found." });
     }
 
-    const storefrontProduct = deleted.productId
-      ? await Product.findByIdAndDelete(deleted.productId).lean()
-      : await Product.findOneAndDelete({ vendorProductId: deleted._id }).lean();
-
-    if (storefrontProduct) {
-      await Inventory.deleteOne({ productId: storefrontProduct._id });
-    }
+    await Inventory.deleteOne({ productId: deleted._id });
+    await ProductAuditLog.create({
+      productId: deleted._id,
+      actorId: req.user._id,
+      actorRole: "vendor",
+      action: "SOFT_DELETED",
+    });
 
     return res.status(200).json({ success: true, id: req.params.id });
   } catch (error) {

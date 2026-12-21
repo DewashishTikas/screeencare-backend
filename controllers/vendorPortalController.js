@@ -6,7 +6,7 @@ import {
   SubscriptionPlan,
   VendorSubscription,
   SubscriptionPayment,
-  VendorProduct,
+  Product,
   VendorOrder,
 } from "../models/index.js";
 import {
@@ -695,9 +695,10 @@ export async function getCurrentVendorSubscription(req, res) {
         ? getEntitlementsForPlan(vendor.subscriptionPlan || subscription?.planSlug)
         : null;
 
-    const usedListings = await VendorProduct.countDocuments({
+    const usedListings = await Product.countDocuments({
       vendorId: vendor._id,
-      approvalStatus: { $in: ["pending", "approved"] },
+      isDeleted: { $ne: true },
+      approvalStatus: { $in: ["pending_approval", "approved", null] },
     });
 
     return res.status(200).json({

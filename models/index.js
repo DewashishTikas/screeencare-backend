@@ -22,13 +22,13 @@ import SubscriptionPlan from "./subscriptionPlanModel.js";
 import VendorSubscription from "./vendorSubscriptionModel.js";
 import SubscriptionPayment from "./subscriptionPaymentModel.js";
 import Vendor from "./vendorModel.js";
-import VendorProduct from "./vendorProductModel.js";
 import VendorOrder from "./vendorOrderModel.js";
 import VendorVerification from "./vendorVerificationModel.js";
 import OfferClaim from "./offerClaimModel.js";
 import PickupLocation from "./pickupLocationModel.js";
 import Shipment from "./shipmentModel.js";
 import BulkImportJob from "./bulkImportJobModel.js";
+import ProductAuditLog from "./productAuditLogModel.js";
 
 export {
   User,
@@ -55,11 +55,11 @@ export {
   VendorSubscription,
   SubscriptionPayment,
   Vendor,
-  VendorProduct,
   VendorOrder,
   VendorVerification,
   OfferClaim,
   PickupLocation,
   Shipment,
   BulkImportJob,
+  ProductAuditLog,
 };

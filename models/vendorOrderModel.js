@@ -4,7 +4,7 @@ const vendorOrderItemSchema = new Schema(
   {
     productId: {
       type: Schema.Types.ObjectId,
-      ref: "VendorProduct",
+      ref: "Product",
       default: null,
     },
     name: { type: String, required: true, trim: true },

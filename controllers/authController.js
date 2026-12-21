@@ -13,16 +13,137 @@ import BusinessProfile from '../models/businessProfileModel.js';
 import Order from '../models/orderModel.js';
 
 export const sendOTP = async (req, res) => {
-    const email = req.email
-    const otp = Math.floor(Math.random() * 1000)
-    await OTP.insertOne({ email, otp })
-    await sendOTPEmail({ otp, subject: "OTP verification", userEmail: email })
-    return res.json({ message: "OTP Sent" })
+    try {
+        const rawEmail = String(req.body?.email || req.email || "").trim().toLowerCase()
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+            return res.status(400).json({ error: "Please enter a valid email address." })
+        }
+
+        const existedUser = await User.findOne({ email: rawEmail }).select("isDeleted").lean()
+        if (existedUser?.isDeleted) {
+            return res.status(403).json({ error: "You are deleted by Admin. Contact Admin" })
+        }
+        if (existedUser) {
+            return res.status(409).json({ error: "User already exists" })
+        }
+
+        const otp = Math.floor(100000 + Math.random() * 900000)
+        const expiresAt = new Date(Date.now() + 1000 * 60 * 5)
+
+        await OTP.findOneAndUpdate(
+            { email: rawEmail },
+            { $set: { email: rawEmail, otp, expiresAt } },
+            { upsert: true, new: true, setDefaultsOnInsert: true }
+        )
+
+        await sendOTPEmail({ otp, subject: "ApexGuard Email Verification OTP", userEmail: rawEmail })
+        return res.status(200).json({ message: "OTP sent to your email address." })
+    } catch (err) {
+        console.error("sendOTP error:", err)
+        return res.status(500).json({ error: err.message || "Failed to send OTP. Please try again." })
+    }
 }
 export const verifyOTP = async (req, res) => {
-    const { otp, email } = req
-    const result = await OTP.exists({ email, otp })
-    return result ? res.json({ message: "OTP verified" }) : res.json({ message: "OTP do not matched" })
+    try {
+        const rawEmail = String(req.body?.email || req.email || "").trim().toLowerCase()
+        const numericOtp = Number(req.body?.otp ?? req.otp)
+        if (!rawEmail || !Number.isFinite(numericOtp)) {
+            return res.status(400).json({ error: "Email and valid OTP are required." })
+        }
+        const record = await OTP.findOne({ email: rawEmail }).lean()
+        if (!record || new Date(record.expiresAt) < new Date()) {
+            return res.status(400).json({ error: "OTP expired or not found. Please request a new OTP." })
+        }
+        if (Number(record.otp) !== numericOtp) {
+            return res.status(400).json({ error: "Invalid OTP. Please try again." })
+        }
+        return res.status(200).json({ message: "OTP verified" })
+    } catch (err) {
+        console.error("verifyOTP error:", err)
+        return res.status(500).json({ error: "Failed to verify OTP" })
+    }
+}
+
+export const sendForgotPasswordOTP = async (req, res) => {
+    try {
+        const rawEmail = String(req.body?.email || "").trim().toLowerCase()
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+            return res.status(400).json({ error: "Please enter a valid email address." })
+        }
+
+        const existUser = await User.findOne({ email: rawEmail }).select("provider isDeleted").lean()
+        if (!existUser) {
+            return res.status(404).json({ error: "No account found with this email address." })
+        }
+        if (existUser.isDeleted) {
+            return res.status(403).json({ error: "You are deleted by Admin. Contact Admin" })
+        }
+        if (existUser.provider !== "default") {
+            return res.status(403).json({ error: "This account uses Google sign-in. Please continue with Google." })
+        }
+
+        const otp = Math.floor(100000 + Math.random() * 900000)
+        const expiresAt = new Date(Date.now() + 1000 * 60 * 5)
+
+        await OTP.findOneAndUpdate(
+            { email: rawEmail },
+            { $set: { email: rawEmail, otp, expiresAt } },
+            { upsert: true, new: true, setDefaultsOnInsert: true }
+        )
+
+        await sendOTPEmail({ otp, subject: "ApexGuard Password Reset OTP", userEmail: rawEmail })
+        return res.status(200).json({ message: "Password reset OTP sent to your email." })
+    } catch (err) {
+        console.error("sendForgotPasswordOTP error:", err)
+        return res.status(500).json({ error: err.message || "Failed to send password reset OTP." })
+    }
+}
+
+export const resetPasswordWithOTP = async (req, res) => {
+    try {
+        const rawEmail = String(req.body?.email || "").trim().toLowerCase()
+        const rawOtp = String(req.body?.otp || "").trim()
+        const newPassword = String(req.body?.newPassword || "")
+
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+            return res.status(400).json({ error: "Please enter a valid email address." })
+        }
+        if (!/^\d{6}$/.test(rawOtp)) {
+            return res.status(400).json({ error: "Please enter the 6-digit OTP sent to your email." })
+        }
+        if (newPassword.length < 5) {
+            return res.status(400).json({ error: "Password must be at least 5 characters." })
+        }
+
+        const existUser = await User.findOne({ email: rawEmail }).select("_id provider isDeleted")
+        if (!existUser) {
+            return res.status(404).json({ error: "No account found with this email address." })
+        }
+        if (existUser.isDeleted) {
+            return res.status(403).json({ error: "You are deleted by Admin. Contact Admin" })
+        }
+        if (existUser.provider !== "default") {
+            return res.status(403).json({ error: "This account uses Google sign-in. Please continue with Google." })
+        }
+
+        const otpRecord = await OTP.findOne({ email: rawEmail }).lean()
+        if (!otpRecord || new Date(otpRecord.expiresAt) < new Date()) {
+            return res.status(400).json({ error: "OTP expired or not found. Please request a new OTP." })
+        }
+        if (Number(otpRecord.otp) !== Number(rawOtp)) {
+            return res.status(400).json({ error: "Invalid OTP. Please check and try again." })
+        }
+
+        const hashedPassword = await bcrypt.hash(newPassword, 12)
+        await User.updateOne({ _id: existUser._id }, { $set: { password: hashedPassword } })
+        await OTP.deleteOne({ email: rawEmail })
+        await Session.deleteMany({ userId: existUser._id.toString() })
+
+        return res.status(200).json({ message: "Password updated successfully. Please sign in with your new password." })
+    } catch (err) {
+        console.error("resetPasswordWithOTP error:", err)
+        return res.status(500).json({ error: "Failed to reset password." })
+    }
 }
 export const userDetailController = async (req, res) => {
     const user = req.user
@@ -42,8 +163,22 @@ export const registerContoller = async (req, res, next) => {
         return res.status(400).json({ error: z.flattenError(validationData.error).fieldErrors })
     }
     const { name, email, password } = validationData.data
+    const numericOtp = Number(String(otp || "").trim())
+    if (!Number.isInteger(numericOtp) || String(otp || "").trim().length !== 6) {
+        return res.status(400).json({ error: "Please enter the 6-digit OTP sent to your email." })
+    }
+
     const existedDeletedUser = await User.exists({ email, isDeleted: true })
     if (existedDeletedUser) return res.status(403).json({ error: "You are deleted by Admin. Contact Admin" })
+
+    const otpRecord = await OTP.findOne({ email }).lean()
+    if (!otpRecord || new Date(otpRecord.expiresAt) < new Date()) {
+        return res.status(400).json({ error: "OTP expired or not requested. Please request a new OTP." })
+    }
+    if (Number(otpRecord.otp) !== numericOtp) {
+        return res.status(400).json({ error: "Invalid OTP. Please check and try again." })
+    }
+
     const session = await mongoose.startSession()
     try {
         const userId = new mongoose.Types.ObjectId()
@@ -54,6 +189,7 @@ export const registerContoller = async (req, res, next) => {
         await User.insertOne({
             _id: userId, name, email, password: saltAndHashPassword
         }, { session })
+        await OTP.deleteOne({ email }, { session })
 
         await session.commitTransaction()
         res.status(201).json({ message: "Sign up successful" })

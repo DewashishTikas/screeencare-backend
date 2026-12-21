@@ -14,7 +14,7 @@ import TechnicianRating from "../models/technicianRatingModel.js";
 import TechnicianApplication from "../models/technicianApplicationModel.js";
 import Payment from "../models/paymentModel.js";
 import Vendor from "../models/vendorModel.js";
-import VendorProduct from "../models/vendorProductModel.js";
+import ProductAuditLog from "../models/productAuditLogModel.js";
 
 /**
  * Hide orders while paymentStatus is "pending" (and unpaid placed Razorpay attempts).
@@ -529,12 +529,16 @@ export async function createPhoneModel(req, res) {
  */
 export async function getAdminProducts(req, res) {
   try {
-    const { category, phoneModel, vendorId, isActive, search, page = 1, limit = 20 } = req.query;
+    const { category, phoneModel, vendorId, approvalStatus, includeDeleted, isActive, search, page = 1, limit = 20 } = req.query;
     const query = {};
+    if (includeDeleted !== "true") {
+      query.isDeleted = { $ne: true };
+    }
 
     if (category) query.categoryId = category;
     if (phoneModel) query.phoneModelId = phoneModel;
     if (vendorId) query.vendorId = vendorId;
+    if (approvalStatus) query.approvalStatus = approvalStatus;
     if (isActive !== undefined) query.isActive = isActive === "true";
     if (search) query.name = { $regex: search.trim(), $options: "i" };
 
@@ -602,26 +606,115 @@ export async function createProduct(req, res) {
 export async function deleteProduct(req, res) {
   try {
     const { productId } = req.params;
-    const deleted = await Product.findByIdAndDelete(productId).lean();
-    if (!deleted) {
+    const permanent = req.query.permanent === "true";
+
+    if (permanent) {
+      const deleted = await Product.findByIdAndDelete(productId).lean();
+      if (!deleted) {
+        return res.status(404).json({ success: false, error: "Product not found" });
+      }
+      await Inventory.deleteOne({ productId: deleted._id });
+      await ProductAuditLog.create({
+        productId: deleted._id,
+        actorId: req.user?._id || null,
+        actorRole: "admin",
+        action: "PERMANENTLY_DELETED",
+        previousValues: { name: deleted.name, sku: deleted.sku },
+      });
+      return res.status(200).json({
+        success: true,
+        message: "Product and its inventory permanently deleted",
+        id: productId,
+      });
+    }
+
+    const updated = await Product.findByIdAndUpdate(
+      productId,
+      {
+        $set: {
+          isDeleted: true,
+          isActive: false,
+          deletedAt: new Date(),
+          deletedBy: req.user?._id || null,
+        },
+      },
+      { new: true }
+    ).lean();
+
+    if (!updated) {
       return res.status(404).json({ success: false, error: "Product not found" });
     }
 
-    await Inventory.deleteOne({ productId: deleted._id });
-
-    if (deleted.vendorProductId) {
-      await VendorProduct.findByIdAndDelete(deleted.vendorProductId);
-    } else {
-      await VendorProduct.deleteMany({ productId: deleted._id });
-    }
+    await ProductAuditLog.create({
+      productId: updated._id,
+      actorId: req.user?._id || null,
+      actorRole: "admin",
+      action: "SOFT_DELETED",
+    });
 
     return res.status(200).json({
       success: true,
-      message: "Product and its inventory removed successfully",
+      message: "Product removed from catalog",
       id: productId,
     });
   } catch (error) {
     console.error("Error in deleteProduct:", error);
+    return res.status(500).json({ success: false, error: "Internal server error" });
+  }
+}
+
+/**
+ * PATCH /admin/catalog/products/:productId/approve
+ */
+export async function approveAdminProduct(req, res) {
+  try {
+    const { productId } = req.params;
+    const product = await Product.findByIdAndUpdate(
+      productId,
+      { $set: { approvalStatus: "approved", rejectionReason: "", isActive: true } },
+      { new: true }
+    ).lean();
+    if (!product) {
+      return res.status(404).json({ success: false, error: "Product not found" });
+    }
+    await ProductAuditLog.create({
+      productId: product._id,
+      actorId: req.user?._id || null,
+      actorRole: "admin",
+      action: "APPROVED",
+    });
+    return res.status(200).json({ success: true, data: product });
+  } catch (error) {
+    console.error("Error in approveAdminProduct:", error);
+    return res.status(500).json({ success: false, error: "Internal server error" });
+  }
+}
+
+/**
+ * PATCH /admin/catalog/products/:productId/reject
+ */
+export async function rejectAdminProduct(req, res) {
+  try {
+    const { productId } = req.params;
+    const reason = String(req.body?.rejectionReason || req.body?.reason || "Rejected by Admin").trim();
+    const product = await Product.findByIdAndUpdate(
+      productId,
+      { $set: { approvalStatus: "rejected", rejectionReason: reason, isActive: false } },
+      { new: true }
+    ).lean();
+    if (!product) {
+      return res.status(404).json({ success: false, error: "Product not found" });
+    }
+    await ProductAuditLog.create({
+      productId: product._id,
+      actorId: req.user?._id || null,
+      actorRole: "admin",
+      action: "REJECTED",
+      note: reason,
+    });
+    return res.status(200).json({ success: true, data: product });
+  } catch (error) {
+    console.error("Error in rejectAdminProduct:", error);
     return res.status(500).json({ success: false, error: "Internal server error" });
   }
 }
@@ -839,16 +932,6 @@ export async function updateInventory(req, res) {
 
     await inventory.save();
 
-    await VendorProduct.updateMany(
-      { productId: inventory.productId },
-      {
-        $set: {
-          stockQuantity: inventory.quantity,
-          lowStockThreshold: inventory.lowStockThreshold,
-        },
-      }
-    );
-
     return res.status(200).json({
       success: true,
       message: "Inventory updated successfully",
@@ -874,11 +957,6 @@ export async function removeInventoryStock(req, res) {
 
     inventory.quantity = inventory.reservedQuantity || 0;
     await inventory.save();
-
-    await VendorProduct.updateMany(
-      { productId: inventory.productId },
-      { $set: { stockQuantity: inventory.quantity } }
-    );
 
     return res.status(200).json({
       success: true,

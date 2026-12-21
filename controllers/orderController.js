@@ -13,6 +13,7 @@ import {
   releaseStalePendingReservations,
 } from "../utils/stockService.js";
 import { redeemTopTenOfferForOrder } from "./offerController.js";
+import { issueDeliveryOtpForOrder } from "../utils/deliveryOtpService.js";
 
 /**
  * POST /orders
@@ -145,6 +146,8 @@ export async function createOrder(req, res) {
       deliveryStatus: "pending",
       deliveryNotes: deliveryNotes || "Doorstep technician installation",
     });
+
+    await issueDeliveryOtpForOrder(order);
 
     await OrderStatusHistory.create({
       orderId: order._id,

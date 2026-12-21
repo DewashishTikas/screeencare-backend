@@ -73,10 +73,29 @@ async function resolveStockForProducts(products, defaultCategoryType = "tempered
  */
 export async function getPublicCategories(req, res) {
   try {
-    const categories = await Category.find({ status: { $ne: "inactive" } })
+    const includeStickers = req.query.includeStickers === "true";
+    const filter = { status: { $ne: "inactive" } };
+    if (!includeStickers) {
+      filter.name = { $not: /\bsticker\b/i };
+    }
+    const categories = await Category.find(filter)
       .select("_id name slug description")
       .sort({ name: 1 })
       .lean();
+
+    const getCatOrder = (name = "") => {
+      const lower = name.toLowerCase();
+      if (lower.includes("tempered") || lower.includes("glass")) return 1;
+      if (lower.includes("flip")) return 2;
+      if (lower.includes("decorate") || lower.includes("kit")) return 3;
+      return 4;
+    };
+    categories.sort((a, b) => {
+      const oa = getCatOrder(a.name);
+      const ob = getCatOrder(b.name);
+      if (oa !== ob) return oa - ob;
+      return String(a.name || "").localeCompare(String(b.name || ""));
+    });
 
     return res.status(200).json({
       success: true,
@@ -92,11 +111,13 @@ export async function getPublicCategories(req, res) {
 export async function getPhoneBrands(req, res) {
   try {
     const includeAll = req.query.includeAll === "true";
-    const filter = { status: "active" };
+    const filter = includeAll ? { status: { $ne: "inactive" } } : { status: "active" };
 
     if (!includeAll) {
       const activeProductModelIds = await Product.distinct("phoneModelId", {
         isActive: true,
+        isDeleted: { $ne: true },
+        approvalStatus: { $in: ["approved", null] },
         vendorId: { $ne: null },
       });
       const eligibleBrandIds = await PhoneModel.distinct("brandId", {
@@ -142,6 +163,8 @@ export async function getPhones(req, res) {
     const { brand, brandName, search, page = 1, limit = 20 } = req.query;
     const vendorPhoneModelIds = await Product.distinct("phoneModelId", {
       isActive: true,
+      isDeleted: { $ne: true },
+      approvalStatus: { $in: ["approved", null] },
       vendorId: { $ne: null },
     });
     const filter = {
@@ -158,7 +181,7 @@ export async function getPhones(req, res) {
         const escapedBrand = brandQuery.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         const matchedBrand = await PhoneBrand.findOne({
           name: { $regex: `^${escapedBrand}$`, $options: "i" },
-          status: "active",
+          status: { $ne: "inactive" },
         }).select("_id").lean();
 
         if (matchedBrand) {
@@ -177,7 +200,7 @@ export async function getPhones(req, res) {
       // Find any brand matching search keyword (e.g. searching "Apple" or "Samsung")
       const matchingBrands = await PhoneBrand.find({
         name: searchRegex,
-        status: "active",
+        status: { $ne: "inactive" },
       }).select("_id").lean();
 
       const matchingBrandIds = matchingBrands.map((b) => b._id);
@@ -273,6 +296,12 @@ function resolveProductAccessoryImage(product, categoryType) {
   }
 
   // Fallback product images from Cloudinary backend assets
+  const isDecorate =
+    String(product.categoryId?._id || product.categoryId || "") === "6b10f01d44e87755d2245207" ||
+    /decorate|kit/i.test(product.name || product.categoryId?.name || categoryType || "");
+  if (isDecorate) {
+    return "/carousal3.webp";
+  }
   const isFlip = /flip/i.test(product.name || product.categoryId?.name || categoryType || "");
   if (isFlip) {
     return "https://res.cloudinary.com/cehmvz0u/image/upload/f_auto,q_auto/apexguard/product/flip_cover_default";
@@ -299,6 +328,8 @@ async function getPhoneAccessoriesByCategory(req, res, { categoryRegex, defaultC
     const productQuery = {
       phoneModelId: phone._id,
       isActive: true,
+      isDeleted: { $ne: true },
+      approvalStatus: { $in: ["approved", null] },
     };
 
     if (categoryIds.length > 0) {
@@ -309,7 +340,7 @@ async function getPhoneAccessoriesByCategory(req, res, { categoryRegex, defaultC
 
     const products = await Product.find(productQuery)
       .populate("categoryId", "name")
-      .populate("vendorId", "businessName ownerName")
+      .populate("vendorId", "businessName ownerName city state")
       .lean();
 
     const stockMap = await resolveStockForProducts(products, defaultCategoryType);
@@ -326,11 +357,15 @@ async function getPhoneAccessoriesByCategory(req, res, { categoryRegex, defaultC
       };
 
       const resolvedImage = resolveProductAccessoryImage(product, defaultCategoryType);
+      const rawImgs = Array.isArray(product.images)
+        ? product.images.map((u) => (typeof u === "string" ? u.trim() : "")).filter(Boolean)
+        : [];
+      const resolvedImages = rawImgs.length > 0 ? rawImgs : [resolvedImage];
 
       return {
         ...product,
-        images: [resolvedImage],
-        image: resolvedImage,
+        images: resolvedImages,
+        image: resolvedImage || resolvedImages[0],
         brandName,
         phoneModelName: phone.name,
         rating: product.rating || { average: 4.8, count: 0 },
@@ -401,7 +436,10 @@ export async function getAccessoriesForPhone(req, res) {
       if (mongoose.isValidObjectId(category)) {
         matchedCategoryIds = [new mongoose.Types.ObjectId(category)];
       } else {
-        if (/tempered|glass/i.test(category)) {
+        if (/decorate|kit/i.test(category)) {
+          catRegex = /decorate\s*me\s*kit/i;
+          matchedCategoryIds = [new mongoose.Types.ObjectId("6b10f01d44e87755d2245207")];
+        } else if (/tempered|glass/i.test(category)) {
           catRegex = /tempered|glass/i;
           excludeRegex = /flip/i;
         } else if (/flip|cover/i.test(category)) {
@@ -419,7 +457,11 @@ export async function getAccessoriesForPhone(req, res) {
         }).select("_id name").lean();
 
         if (matchedCats.length > 0) {
-          matchedCategoryIds = matchedCats.map((c) => c._id);
+          const idSet = new Set([
+            ...matchedCategoryIds.map((id) => id.toString()),
+            ...matchedCats.map((c) => c._id.toString()),
+          ]);
+          matchedCategoryIds = Array.from(idSet).map((id) => new mongoose.Types.ObjectId(id));
         }
       }
     }
@@ -429,6 +471,7 @@ export async function getAccessoriesForPhone(req, res) {
       ? {
           $or: [
             { phoneModelId: phone._id },
+            { compatibleModels: { $regex: escapedPhoneName, $options: "i" } },
             { "specifications.compatibility": { $regex: escapedPhoneName, $options: "i" } },
             { name: { $regex: escapedPhoneName, $options: "i" } },
           ],
@@ -443,7 +486,16 @@ export async function getAccessoriesForPhone(req, res) {
       categoryConditions.push({ name: catRegex });
     }
 
-    const andClauses = [{ isActive: true }, phoneMatchClause];
+    const stickerCategories = await Category.find({ name: /\bsticker\b/i }).select("_id").lean();
+    const stickerCategoryIds = stickerCategories.map((c) => c._id);
+
+    const andClauses = [
+      { isActive: true, isDeleted: { $ne: true }, approvalStatus: { $in: ["approved", null] } },
+      phoneMatchClause,
+    ];
+    if (stickerCategoryIds.length > 0) {
+      andClauses.push({ categoryId: { $nin: stickerCategoryIds } });
+    }
     if (categoryConditions.length > 0) {
       andClauses.push({ $or: categoryConditions });
     }
@@ -451,35 +503,10 @@ export async function getAccessoriesForPhone(req, res) {
       andClauses.push({ name: { $not: excludeRegex } });
     }
 
-    let products = await Product.find({ $and: andClauses })
+    const products = await Product.find({ $and: andClauses })
       .populate("categoryId", "name")
-      .populate("vendorId", "businessName ownerName")
+      .populate("vendorId", "businessName ownerName city state")
       .lean();
-
-    // If no products matched this phone, fallback strictly within the requested category
-    if (products.length === 0) {
-      const fallbackClauses = [{ isActive: true }];
-      if (categoryConditions.length > 0) {
-        fallbackClauses.push({ $or: categoryConditions });
-      }
-      if (excludeRegex) {
-        fallbackClauses.push({ name: { $not: excludeRegex } });
-      }
-
-      const templates = await Product.find({ $and: fallbackClauses })
-        .populate("categoryId", "name")
-        .populate("vendorId", "businessName ownerName")
-        .limit(4)
-        .lean();
-
-      if (templates.length > 0) {
-        products = templates.map((tmpl) => ({
-          ...tmpl,
-          name: `${phone.name} ${tmpl.categoryId?.name || tmpl.name}`,
-          description: tmpl.description || `High quality ${tmpl.categoryId?.name || "accessory"} custom-fitted for ${phone.name}.`,
-        }));
-      }
-    }
 
     const stockMap = await resolveStockForProducts(products, category || "tempered-glass");
     const brandName = phone.brandId?.name || null;
@@ -495,11 +522,15 @@ export async function getAccessoriesForPhone(req, res) {
       };
 
       const resolvedImage = resolveProductAccessoryImage(product, category || "tempered-glass");
+      const rawImgs = Array.isArray(product.images)
+        ? product.images.map((u) => (typeof u === "string" ? u.trim() : "")).filter(Boolean)
+        : [];
+      const resolvedImages = rawImgs.length > 0 ? rawImgs : [resolvedImage];
 
       return {
         ...product,
-        images: [resolvedImage],
-        image: resolvedImage,
+        images: resolvedImages,
+        image: resolvedImage || resolvedImages[0],
         brandName,
         phoneModelName: phone.name,
         rating: product.rating || { average: 4.8, count: 0 },

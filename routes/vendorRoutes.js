@@ -20,6 +20,7 @@ import {
   uploadVendorImage,
   createVendorPhoneBrand,
   createVendorPhoneModel,
+  createVendorSticker,
   getVendorProducts,
   createVendorProduct,
   updateVendorProduct,
@@ -62,6 +63,7 @@ router.get("/catalog-options", getVendorCatalogOptions);
 router.post("/upload-image", uploadVendorImage);
 router.post("/phone-brands", createVendorPhoneBrand);
 router.post("/phone-models", createVendorPhoneModel);
+router.post("/stickers", createVendorSticker);
 router.get("/products", getVendorProducts);
 router.post("/products", createVendorProduct);
 router.patch("/products/:id", updateVendorProduct);

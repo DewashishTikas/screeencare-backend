@@ -9,6 +9,12 @@ const deliverySchema = new Schema(
       unique: true,
       index: true,
     },
+    vendorId: {
+      type: Schema.Types.ObjectId,
+      ref: "Vendor",
+      default: null,
+      index: true,
+    },
     deliveryPartnerId: {
       type: Schema.Types.ObjectId,
       ref: "User",
@@ -49,6 +55,15 @@ const deliverySchema = new Schema(
       type: String,
       default: "",
       trim: true,
+    },
+    deliveryOtp: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+    deliveryOtpVerifiedAt: {
+      type: Date,
+      default: null,
     },
   },
   {

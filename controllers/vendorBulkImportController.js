@@ -9,8 +9,8 @@ import {
   Category,
   Product,
   Inventory,
-  VendorProduct,
   BulkImportJob,
+  ProductAuditLog,
 } from "../models/index.js";
 import {
   normalizeVerificationStatus,
@@ -37,22 +37,6 @@ export const bulkUploadMiddleware = multer({
   { name: "spreadsheet", maxCount: 1 },
   { name: "images", maxCount: MAX_IMAGES_PER_IMPORT },
 ]);
-
-export function sanitizeRelativePath(rawPath) {
-  if (!rawPath || typeof rawPath !== "string") return null;
-  let cleaned = rawPath.replace(/\\/g, "/").trim();
-  if (cleaned.includes("\0") || cleaned.includes("..") || /^[a-zA-Z]:/.test(cleaned)) {
-    return null;
-  }
-  cleaned = cleaned.replace(/\/+/g, "/").replace(/^(\.\/)+/, "").replace(/^\/+/, "");
-  if (!cleaned) return null;
-  return cleaned;
-}
-
-export function isDirectImageUrlOrDataUri(val) {
-  const s = String(val || "").trim();
-  return /^https?:\/\/.+/i.test(s) || /^data:image\/.+;base64,.+/i.test(s);
-}
 
 export function parseSpecificationsValue(raw) {
   if (!raw) return {};
@@ -121,61 +105,15 @@ async function resolveActiveVendorContext(userId) {
   };
 }
 
-function parseSingleSheetRows(buffer) {
+function parseSingleSheetRows(buffer, importType = "products") {
   const workbook = XLSX.read(buffer, { type: "buffer" });
-  const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-  return XLSX.utils.sheet_to_json(firstSheet, { defval: "" });
-}
-
-function buildImageLookupMap(imageFiles = [], rawRelPaths = [], errors = []) {
-  const imageMap = new Map();
-  imageFiles.forEach((file, idx) => {
-    const candidatePath = rawRelPaths[idx] || file.originalname;
-    const sanitized = sanitizeRelativePath(candidatePath);
-    if (!sanitized) {
-      errors.push({
-        sheet: "Images",
-        row: idx + 1,
-        field: "relativePath",
-        message: `Invalid or unsafe path "${candidatePath}"`,
-      });
-      return;
-    }
-    if (!ALLOWED_IMAGE_MIME.has(file.mimetype) || !ALLOWED_IMAGE_EXT.test(file.originalname)) {
-      errors.push({
-        sheet: "Images",
-        row: idx + 1,
-        field: sanitized,
-        message: `Unsupported image format (${file.mimetype})`,
-      });
-      return;
-    }
-    if (file.size > MAX_IMAGE_BYTES) {
-      errors.push({
-        sheet: "Images",
-        row: idx + 1,
-        field: sanitized,
-        message: "Image exceeds 5 MB limit",
-      });
-      return;
-    }
-
-    const normalizedKey = sanitized.toLowerCase();
-    imageMap.set(normalizedKey, { file, sanitizedPath: sanitized });
-
-    const parts = sanitized.split("/");
-    if (parts.length >= 2) {
-      const stripped = parts.slice(1).join("/").toLowerCase();
-      if (!imageMap.has(stripped)) {
-        imageMap.set(stripped, { file, sanitizedPath: sanitized });
-      }
-    }
-    const baseName = parts[parts.length - 1].toLowerCase();
-    if (baseName && !imageMap.has(baseName)) {
-      imageMap.set(baseName, { file, sanitizedPath: sanitized });
-    }
-  });
-  return imageMap;
+  const preferredName =
+    importType === "brands" ? "brands" : importType === "models" ? "phonemodels" : "products";
+  const matchedSheetName =
+    workbook.SheetNames.find((n) => n.trim().toLowerCase() === preferredName) ||
+    workbook.SheetNames[0];
+  const targetSheet = workbook.Sheets[matchedSheetName];
+  return XLSX.utils.sheet_to_json(targetSheet, { defval: "" });
 }
 
 /**
@@ -201,10 +139,10 @@ export async function downloadBulkImportTemplate(req, res) {
       sheetName = "PhoneModels";
       rows = includeSample
         ? [
-            { phoneBrand: "Apple", modelName: "iPhone 15 Pro Max", phoneImage: "phones/iphone-15-pro-max.jpg" },
-            { phoneBrand: "Samsung", modelName: "Galaxy S24 Ultra", phoneImage: "phones/s24-ultra.jpg" },
+            { phoneBrand: "Apple", modelName: "iPhone 15 Pro Max" },
+            { phoneBrand: "Samsung", modelName: "Galaxy S24 Ultra" },
           ]
-        : [{ phoneBrand: "", modelName: "", phoneImage: "" }];
+        : [{ phoneBrand: "", modelName: "" }];
     } else {
       sheetName = "Products";
       rows = includeSample
@@ -216,8 +154,7 @@ export async function downloadBulkImportTemplate(req, res) {
               category: "Tempered Glass",
               stock: 50,
               lowStockThreshold: 10,
-              compatibleModels: "iPhone 15 Pro Max, iPhone 15",
-              productImage: "products/tg001.jpg",
+              compatibleModels: "Apple iPhone 15 Pro Max, Apple iPhone 15",
               description: "Edge-to-edge 9H tempered glass protector",
               features: "9H Hardness, Oleophobic Coating, Bubble-Free",
               specifications: '{"Hardness":"9H","Thickness":"0.33mm"}',
@@ -232,7 +169,6 @@ export async function downloadBulkImportTemplate(req, res) {
               stock: "",
               lowStockThreshold: "",
               compatibleModels: "",
-              productImage: "",
               description: "",
               features: "",
               specifications: "",
@@ -272,7 +208,7 @@ export async function downloadBulkImportTemplate(req, res) {
 
 /**
  * POST /api/vendor/bulk-import/start
- * Supports separate importType: "brands" | "models" | "products"
+ * Accepts edited rows JSON (from table) or spreadsheet file, plus per-row uploaded images.
  */
 export async function startVendorBulkImport(req, res) {
   try {
@@ -285,49 +221,67 @@ export async function startVendorBulkImport(req, res) {
       ? String(req.body.importType).toLowerCase()
       : "products";
 
-    const spreadsheetFile = req.files?.spreadsheet?.[0];
-    if (!spreadsheetFile) {
-      return res.status(400).json({ success: false, error: "Spreadsheet file (.xlsx or .csv) is required." });
-    }
-    if (!/\.(xlsx|csv)$/i.test(spreadsheetFile.originalname || "")) {
-      return res.status(400).json({ success: false, error: "Only .xlsx and .csv spreadsheets are supported." });
+    let rows = [];
+    if (req.body?.rows) {
+      try {
+        const parsed = JSON.parse(req.body.rows);
+        if (Array.isArray(parsed)) rows = parsed;
+      } catch {
+        return res.status(400).json({ success: false, error: "Invalid rows payload." });
+      }
+    } else {
+      const spreadsheetFile = req.files?.spreadsheet?.[0];
+      if (!spreadsheetFile) {
+        return res.status(400).json({ success: false, error: "Spreadsheet file (.xlsx or .csv) or edited rows are required." });
+      }
+      if (!/\.(xlsx|csv)$/i.test(spreadsheetFile.originalname || "")) {
+        return res.status(400).json({ success: false, error: "Only .xlsx and .csv spreadsheets are supported." });
+      }
+      rows = parseSingleSheetRows(spreadsheetFile.buffer, importType);
     }
 
-    const rows = parseSingleSheetRows(spreadsheetFile.buffer);
     if (rows.length === 0) {
-      return res.status(400).json({ success: false, error: "Spreadsheet has no data rows." });
-    }
-
-    const imageFiles = req.files?.images || [];
-    let rawRelPaths = [];
-    try {
-      rawRelPaths = req.body?.imageRelativePaths ? JSON.parse(req.body.imageRelativePaths) : [];
-    } catch {
-      rawRelPaths = [];
+      return res.status(400).json({ success: false, error: "No data rows to import." });
     }
 
     const errors = [];
-    const imageMap = importType === "brands" ? new Map() : buildImageLookupMap(imageFiles, rawRelPaths, errors);
+    const imageFiles = req.files?.images || [];
+    let imageFileKeys = [];
+    let rowImageKeys = {};
+    try {
+      imageFileKeys = req.body?.imageFileKeys ? JSON.parse(req.body.imageFileKeys) : [];
+    } catch {
+      imageFileKeys = [];
+    }
+    try {
+      rowImageKeys = req.body?.rowImageKeys ? JSON.parse(req.body.rowImageKeys) : {};
+    } catch {
+      rowImageKeys = {};
+    }
 
-    const checkImageRef = (sheet, rowNum, field, refValue, allowMultiple = false) => {
-      if (!refValue || !String(refValue).trim()) return null;
-      const refs = allowMultiple
-        ? String(refValue).split(",").map((s) => s.trim()).filter(Boolean)
-        : [String(refValue).trim()];
-      for (const trimmed of refs) {
-        if (isDirectImageUrlOrDataUri(trimmed)) continue;
-        const sanitized = sanitizeRelativePath(trimmed);
-        if (!sanitized) {
-          errors.push({ sheet, row: rowNum, field, message: `Invalid image path "${trimmed}"` });
-          continue;
-        }
-        const key = sanitized.toLowerCase();
-        if (!imageMap.has(key)) {
-          errors.push({ sheet, row: rowNum, field, message: `Missing image "${sanitized}" in selected folder` });
-        }
+    const fileByKey = new Map();
+    imageFiles.forEach((file, idx) => {
+      const key = String(imageFileKeys[idx] || `${idx}`);
+      if (!ALLOWED_IMAGE_MIME.has(file.mimetype) || !ALLOWED_IMAGE_EXT.test(file.originalname)) {
+        errors.push({
+          sheet: "Images",
+          row: idx + 1,
+          field: file.originalname,
+          message: `Unsupported image format (${file.mimetype})`,
+        });
+        return;
       }
-      return true;
-    };
+      if (file.size > MAX_IMAGE_BYTES) {
+        errors.push({
+          sheet: "Images",
+          row: idx + 1,
+          field: file.originalname,
+          message: "Image exceeds 5 MB limit",
+        });
+        return;
+      }
+      fileByKey.set(key, file);
+    });
 
     let resolvedContext = {};
 
@@ -355,7 +309,6 @@ export async function startVendorBulkImport(req, res) {
         const rowNum = i + 2;
         const brandName = String(r.phoneBrand || r.brandName || "").trim();
         const modelName = String(r.modelName || r.name || "").trim();
-        const phoneImage = String(r.phoneImage || "").trim();
 
         if (!brandName) {
           errors.push({ sheet: "PhoneModels", row: rowNum, field: "phoneBrand", message: "phoneBrand is required" });
@@ -377,16 +330,14 @@ export async function startVendorBulkImport(req, res) {
           }
           seenModels.add(comboKey);
         }
-
-        checkImageRef("PhoneModels", rowNum, "phoneImage", phoneImage);
       });
 
       resolvedContext = { brandByName };
     } else {
-      // importType === "products"
-      const currentProductCount = await VendorProduct.countDocuments({
+      const currentProductCount = await Product.countDocuments({
         vendorId: ctx.vendor._id,
-        approvalStatus: { $in: ["pending", "approved"] },
+        isDeleted: { $ne: true },
+        approvalStatus: { $in: ["pending_approval", "approved", null] },
       });
 
       if (currentProductCount + rows.length > ctx.limits.products) {
@@ -459,13 +410,21 @@ export async function startVendorBulkImport(req, res) {
                 sheet: "Products",
                 row: rowNum,
                 field: "compatibleModels",
-                message: `Phone model "${cm}" not found. Please create this phone model first.`,
+                message: `Compatible phone model "${cm}" is not present. Please add this phone model first before importing.`,
               });
             }
           }
         }
 
-        checkImageRef("Products", rowNum, "productImage", r.productImage, true);
+        const keysForRow = Array.isArray(rowImageKeys[String(i)]) ? rowImageKeys[String(i)] : [];
+        if (keysForRow.length > ctx.limits.imagesPerProduct) {
+          errors.push({
+            sheet: "Products",
+            row: rowNum,
+            field: "images",
+            message: `Too many images (${keysForRow.length}). Your ${ctx.plan?.displayName || ctx.plan?.name || "current"} plan allows up to ${ctx.limits.imagesPerProduct} image(s) per product.`,
+          });
+        }
       });
 
       resolvedContext = { modelLookup, categoryLookup };
@@ -501,10 +460,10 @@ export async function startVendorBulkImport(req, res) {
         jobId: job._id,
         importType,
         rows,
-        imageMap,
+        fileByKey,
+        rowImageKeys,
         vendor: ctx.vendor,
         userId: req.user._id,
-        priorityApproval: Boolean(ctx.plan?.features?.priorityApproval),
         resolvedContext,
       }).catch((err) => console.error("Background bulk import error:", err));
     });
@@ -524,13 +483,12 @@ async function processTypedBulkImportJob({
   jobId,
   importType,
   rows,
-  imageMap,
+  fileByKey,
+  rowImageKeys,
   vendor,
   userId,
-  priorityApproval,
   resolvedContext,
 }) {
-  const uploadedCache = new Map();
   const uploadedPublicIds = [];
   let completedSteps = 0;
 
@@ -550,38 +508,22 @@ async function processTypedBulkImportJob({
     });
   };
 
-  const uploadRefIfPresent = async (refValue, folder) => {
-    const raw = String(refValue || "").trim();
-    if (!raw) return { url: null, publicId: null };
-
-    if (isDirectImageUrlOrDataUri(raw)) {
-      if (uploadedCache.has(raw)) return uploadedCache.get(raw);
-      if (!isCloudinaryConfigured()) {
-        const res = { url: raw, publicId: null };
-        uploadedCache.set(raw, res);
-        return res;
+  const uploadRowFiles = async (rowIndex, folder) => {
+    const keys = Array.isArray(rowImageKeys[String(rowIndex)]) ? rowImageKeys[String(rowIndex)] : [];
+    const results = [];
+    if (!isCloudinaryConfigured()) return results;
+    for (const k of keys) {
+      const file = fileByKey.get(String(k));
+      if (!file) continue;
+      const dataUri = `data:${file.mimetype};base64,${file.buffer.toString("base64")}`;
+      const uploaded = await uploadImageToCloudinary(dataUri, { folder });
+      if (uploaded?.publicId) uploadedPublicIds.push(uploaded.publicId);
+      if (uploaded?.url) {
+        results.push(uploaded);
+        job.summary.imagesUploaded += 1;
       }
-      const uploaded = await uploadImageToCloudinary(raw, { folder });
-      uploadedPublicIds.push(uploaded.publicId);
-      uploadedCache.set(raw, uploaded);
-      job.summary.imagesUploaded += 1;
-      return uploaded;
     }
-
-    const sanitized = sanitizeRelativePath(raw);
-    if (!sanitized) return { url: null, publicId: null };
-    const key = sanitized.toLowerCase();
-    if (uploadedCache.has(key)) return uploadedCache.get(key);
-
-    const entry = imageMap.get(key);
-    if (!entry || !isCloudinaryConfigured()) return { url: null, publicId: null };
-
-    const dataUri = `data:${entry.file.mimetype};base64,${entry.file.buffer.toString("base64")}`;
-    const uploaded = await uploadImageToCloudinary(dataUri, { folder });
-    uploadedPublicIds.push(uploaded.publicId);
-    uploadedCache.set(key, uploaded);
-    job.summary.imagesUploaded += 1;
-    return uploaded;
+    return results;
   };
 
   try {
@@ -593,14 +535,15 @@ async function processTypedBulkImportJob({
         if (existing) {
           job.summary.brandsReused += 1;
         } else {
-          await PhoneBrand.create({ name, status: "pending" });
+          await PhoneBrand.create({ name, status: "active" });
           job.summary.brandsCreated += 1;
         }
         await tickProgress(`Processed brand ${name}`);
       }
     } else if (importType === "models") {
       const { brandByName } = resolvedContext;
-      for (const r of rows) {
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
         const brandName = String(r.phoneBrand || r.brandName || "").trim();
         const modelName = String(r.modelName || r.name || "").trim();
         const brandDoc = brandByName.get(brandName.toLowerCase());
@@ -615,13 +558,15 @@ async function processTypedBulkImportJob({
         if (existing) {
           job.summary.modelsReused += 1;
         } else {
-          const uploadedImg = await uploadRefIfPresent(r.phoneImage, "apexguard/phones");
+          const uploadedImgs = await uploadRowFiles(i, "apexguard/phones");
+          const uploadedImg = uploadedImgs[0] || { url: null, publicId: null };
           await PhoneModel.create({
             brandId: brandDoc._id,
+            vendorId: vendor._id,
             name: modelName,
             image: uploadedImg.url || null,
             imagePublicId: uploadedImg.publicId || null,
-            status: "pending",
+            status: "active",
           });
           job.summary.modelsCreated += 1;
         }
@@ -629,7 +574,8 @@ async function processTypedBulkImportJob({
       }
     } else {
       const { modelLookup, categoryLookup } = resolvedContext;
-      for (const r of rows) {
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
         const name = String(r.name || r.productName || "").trim();
         const sku = String(r.sku || r.productSKU || "").trim().toUpperCase();
         const price = Math.max(1, Number(r.price) || 1);
@@ -647,8 +593,8 @@ async function processTypedBulkImportJob({
           .filter(Boolean);
         const specifications = parseSpecificationsValue(r.specifications);
 
-        const existingVp = await VendorProduct.findOne({ vendorId: vendor._id, sku }).lean();
-        if (existingVp) {
+        const existingProd = await Product.findOne({ vendorId: vendor._id, sku, isDeleted: { $ne: true } }).lean();
+        if (existingProd) {
           job.summary.productsSkipped += 1;
           await tickProgress(`Skipped existing SKU ${sku}`);
           continue;
@@ -662,56 +608,29 @@ async function processTypedBulkImportJob({
           continue;
         }
 
-        const prodImgRefs = String(r.productImage || "")
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean);
-        const imgs = [];
-        const pubIds = [];
-        for (const ref of prodImgRefs) {
-          const uploadedImg = await uploadRefIfPresent(ref, "apexguard/products");
-          if (uploadedImg.url) imgs.push(uploadedImg.url);
-          if (uploadedImg.publicId) pubIds.push(uploadedImg.publicId);
-        }
-
-        const vp = await VendorProduct.create({
-          vendorId: vendor._id,
-          userId,
-          categoryId: catDoc._id,
-          phoneBrandId: primaryModel.brandId?._id || primaryModel.brandId || null,
-          phoneModelId: primaryModel._id,
-          name,
-          sku,
-          category: catDoc.name,
-          compatibleModels: compatList,
-          wholesalePrice: price,
-          moq: 1,
-          images: imgs,
-          imagePublicIds: pubIds,
-          description,
-          features,
-          specifications,
-          stockQuantity: stock,
-          lowStockThreshold,
-          approvalStatus: "approved",
-          priorityApproval,
-        });
+        const uploadedList = await uploadRowFiles(i, "apexguard/products");
+        const imgs = uploadedList.map((u) => u.url).filter(Boolean);
+        const pubIds = uploadedList.map((u) => u.publicId).filter(Boolean);
 
         const storefrontProduct = await Product.create({
           categoryId: catDoc._id,
+          phoneBrandId: primaryModel.brandId?._id || primaryModel.brandId || null,
           phoneModelId: primaryModel._id,
+          compatibleModels: compatList,
           vendorId: vendor._id,
-          vendorProductId: vp._id,
-          name: vp.name,
-          sku: vp.sku,
-          description: vp.description,
-          price: vp.wholesalePrice,
+          name,
+          sku,
+          description,
+          price,
           image: imgs[0] || "",
+          images: imgs,
           imagePublicId: pubIds[0] || null,
           imagePublicIds: pubIds,
           features,
           specifications,
+          approvalStatus: "approved",
           isActive: true,
+          isDeleted: false,
         });
 
         await Inventory.create({
@@ -723,8 +642,13 @@ async function processTypedBulkImportJob({
           lowStockThreshold,
         });
 
-        vp.productId = storefrontProduct._id;
-        await vp.save();
+        await ProductAuditLog.create({
+          productId: storefrontProduct._id,
+          actorId: userId,
+          actorRole: "vendor",
+          action: "CREATED",
+          newValues: { sku, name, price, source: "bulk_import" },
+        });
 
         job.summary.productsCreated += 1;
         await tickProgress(`Imported product ${sku}`);

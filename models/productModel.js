@@ -8,10 +8,26 @@ const productSchema = new Schema(
       required: [true, "Category reference is required (e.g., Tempered Glass or Flip Cover)"],
       index: true,
     },
+    phoneBrandId: {
+      type: Schema.Types.ObjectId,
+      ref: "PhoneBrand",
+      default: null,
+      index: true,
+    },
     phoneModelId: {
       type: Schema.Types.ObjectId,
       ref: "PhoneModel",
       required: [true, "Compatible phone model reference is required"],
+      index: true,
+    },
+    compatibleModels: {
+      type: [String],
+      default: [],
+    },
+    vendorId: {
+      type: Schema.Types.ObjectId,
+      ref: "Vendor",
+      default: null,
       index: true,
     },
     name: {
@@ -37,8 +53,17 @@ const productSchema = new Schema(
       required: [true, "Price is required"],
       min: [0, "Price cannot be negative"],
     },
+    mrp: {
+      type: Number,
+      default: null,
+      min: [0, "MRP cannot be negative"],
+    },
     image: {
       type: String,
+    },
+    images: {
+      type: [String],
+      default: [],
     },
     imagePublicId: {
       type: String,
@@ -90,22 +115,35 @@ const productSchema = new Schema(
         min: 0,
       },
     },
-    vendorId: {
-      type: Schema.Types.ObjectId,
-      ref: "Vendor",
-      default: null,
+    approvalStatus: {
+      type: String,
+      enum: ["draft", "pending_approval", "approved", "rejected"],
+      default: "approved",
       index: true,
     },
-    vendorProductId: {
-      type: Schema.Types.ObjectId,
-      ref: "VendorProduct",
-      default: null,
-      index: true,
+    rejectionReason: {
+      type: String,
+      default: "",
+      trim: true,
     },
     isActive: {
       type: Boolean,
       default: true,
       index: true,
+    },
+    isDeleted: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    deletedAt: {
+      type: Date,
+      default: null,
+    },
+    deletedBy: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
     },
   },
   {
@@ -114,6 +152,8 @@ const productSchema = new Schema(
 );
 
 productSchema.index({ categoryId: 1, phoneModelId: 1, isActive: 1 });
+productSchema.index({ approvalStatus: 1, isActive: 1, isDeleted: 1 });
+productSchema.index({ vendorId: 1, isActive: 1, isDeleted: 1 });
 
 const Product = model("Product", productSchema);
 
