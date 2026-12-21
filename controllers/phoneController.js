@@ -80,7 +80,6 @@ export async function getPublicCategories(req, res) {
     }
     const categories = await Category.find(filter)
       .select("_id name slug description")
-      .sort({ name: 1 })
       .lean();
 
     const getCatOrder = (name = "") => {
@@ -97,6 +96,7 @@ export async function getPublicCategories(req, res) {
       return String(a.name || "").localeCompare(String(b.name || ""));
     });
 
+    res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=120");
     return res.status(200).json({
       success: true,
       count: categories.length,
@@ -132,6 +132,7 @@ export async function getPhoneBrands(req, res) {
       .sort({ name: 1 })
       .lean();
 
+    res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=120");
     return res.status(200).json({
       success: true,
       count: brands.length,
@@ -247,6 +248,7 @@ export async function getPhones(req, res) {
       };
     });
 
+    res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=60");
     return res.status(200).json({
       success: true,
       total,
