@@ -1,0 +1,72 @@
+
+name: ApexGuard MongoDB Daily Backup
+
+on:
+  schedule:
+    # Every day at 12:00 AM India time
+    - cron: '30 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Install MongoDB Database Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl gnupg
+          curl -fsSL https://pgp.mongodb.com/server-8.0.asc | \
+            sudo gpg -o /usr/share/keyrings/mongodb-server-8.0.gpg --dearmor
+          echo "deb [ arch=amd64 signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] https://repo.mongodb.org/apt/ubuntu noble/mongodb-org/8.0 multiverse" | \
+            sudo tee /etc/apt/sources.list.d/mongodb-org-8.0.list
+          sudo apt-get update
+          sudo apt-get install -y mongodb-database-tools
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Create MongoDB backup
+        env:
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+        run: |
+          BACKUP_FILE="apexguard-backup-$(date -u +%Y-%m-%d-%H%M%S).gz"
+
+          mongodump \
+            --uri="$MONGODB_URI" \
+            --db=apexguard \
+            --archive="$BACKUP_FILE" \
+            --gzip
+
+          echo "BACKUP_FILE=$BACKUP_FILE" >> "$GITHUB_ENV"
+
+      - name: Upload backup to S3
+        run: |
+          aws s3 cp "$BACKUP_FILE" \
+            s3://apexguard-mongodb-backups/"$BACKUP_FILE"
+
+      - name: Keep only latest 7 backups
+        run: |
+          mapfile -t backups < <(
+            aws s3 ls s3://apexguard-mongodb-backups/ |
+            awk '$4 ~ /^apexguard-backup-/ {print $4}' |
+            sort
+          )
+
+          count=${#backups[@]}
+
+          if [ "$count" -gt 7 ]; then
+            for ((i=0; i<count-7; i++)); do
+              echo "Deleting old backup: ${backups[$i]}"
+              aws s3 rm "s3://apexguard-mongodb-backups/${backups[$i]}"
+            done
+          fi
+
+          echo "Backup retention completed."
