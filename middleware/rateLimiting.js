@@ -2,7 +2,7 @@ import { ipKeyGenerator, rateLimit } from 'express-rate-limit'
 export const limiter = {
     register: rateLimit({
         windowMs: 30 * 60 * 1000,
-        limit: 3,
+        limit: 5,
         keyGenerator: (req) => {
             return req.signedCookies.sid || ipKeyGenerator(req.ip)
         },
